@@ -1,39 +1,48 @@
+diff --git a/app/src/main/java/dev/arnv/bluke/BehaviorActivity.kt b/app/src/main/java/dev/arnv/bluke/BehaviorActivity.kt
+index 3946fd8..f2771a0 100644
+--- a/app/src/main/java/dev/arnv/bluke/BehaviorActivity.kt
++++ b/app/src/main/java/dev/arnv/bluke/BehaviorActivity.kt
+@@ -59,7 +59,7 @@ class BehaviorActivity : BlukeActivity() {
+                                 SettingsItemData(resourceContext.getString(R.string.ui_hide_unlikely_hosts), resourceContext.getString(R.string.ui_filter_devices_that_do_not_appear_able_to_accept_input), { Icon(Icons.Default.FilterAltOff, null, tint = MaterialTheme.colorScheme.primary) }, { Switch(hideUnlikely, { hideUnlikely = it; preferences.edit { putBoolean("hide_unsupported", it) } }) }),
+                                 SettingsItemData(resourceContext.getString(R.string.ui_show_mac_addresses), resourceContext.getString(R.string.ui_useful_when_similarly_named_bluetooth_devices_are_nearby), { Icon(Icons.Default.Fingerprint, null, tint = MaterialTheme.colorScheme.primary) }, { Switch(showMac, { showMac = it; preferences.edit { putBoolean("show_mac", it) } }) }),
+                                 SettingsItemData(resourceContext.getString(R.string.ui_keep_audio_on_this_phone), resourceContext.getString(R.string.ui_best_effort_workaround_when_a_host_takes_over_phone_audio), { Icon(Icons.Default.MusicNote, null, tint = MaterialTheme.colorScheme.primary) }, { Switch(keepAudio, { keepAudio = it; preferences.edit { putBoolean("disconnect_audio_profiles", it) } }) }),
+-                                SettingsItemData(resourceContext.getString(R.string.ui_volume_buttons_control_host_volume), resourceContext.getString(R.string.ui_only_while_multimedia_is_open), { Icon(Icons.AutoMirrored.Filled.VolumeUp, null, tint = MaterialTheme.colorScheme.primary) }, { Switch(volumeControlsHost, { volumeControlsHost = it; preferences.edit { putBoolean(HARDWARE_VOLUME_REMOTE_PREFERENCE, it) } }) }),
++                                SettingsItemData(resourceContext.getString(R.string.ui_volume_buttons_control_host_volume), resourceContext.getString(R.string.ui_volume_buttons_host_volume_subtitle), { Icon(Icons.AutoMirrored.Filled.VolumeUp, null, tint = MaterialTheme.colorScheme.primary) }, { Switch(volumeControlsHost, { volumeControlsHost = it; preferences.edit { putBoolean(HARDWARE_VOLUME_REMOTE_PREFERENCE, it) } }) }),
+                             ),
+                         )
+                         Spacer(Modifier.height(32.dp))
+diff --git a/app/src/main/java/dev/arnv/bluke/QuickCycleActivity.kt b/app/src/main/java/dev/arnv/bluke/QuickCycleActivity.kt
+index ef9add6..7b7f5d6 100644
+--- a/app/src/main/java/dev/arnv/bluke/QuickCycleActivity.kt
++++ b/app/src/main/java/dev/arnv/bluke/QuickCycleActivity.kt
+@@ -69,6 +69,7 @@ class QuickCycleActivity : BlukeActivity() {
+                                         InputMode.GAMEPAD -> R.string.ui_gamepad
+                                         InputMode.MEDIA_PRESENTATION -> R.string.ui_multimedia
+                                         InputMode.PHONE_KEYBOARD -> R.string.ui_phone_keyboard
++                                        InputMode.DEFAULT -> R.string.ui_default_mode
+                                     }),
+                                     icon = { Icon(Icons.Default.SportsEsports, null, tint = MaterialTheme.colorScheme.primary) },
+                                     action = {
 diff --git a/app/src/main/java/dev/arnv/bluke/ui/DefaultInputText.kt b/app/src/main/java/dev/arnv/bluke/ui/DefaultInputText.kt
 new file mode 100644
-index 0000000..55a3094
+index 0000000..c36eea3
 --- /dev/null
 +++ b/app/src/main/java/dev/arnv/bluke/ui/DefaultInputText.kt
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,62 @@
 +package dev.arnv.bluke.ui
 +
 +/**
-+ * Text capture for the "Default" input mode.
++ * Key positions for the built-in PC keyboard's printed legends.
 + *
-+ * The phone's own keyboard (IME) only produces text, while a Bluetooth HID keyboard has to
-+ * send key positions. These helpers turn the text edits coming out of the IME into HID key
-+ * presses. They are kept free of Android and Compose types so they can be unit tested.
++ * Text typed on the phone's own keyboard does not go through here: it is translated for the
++ * host's keyboard layout by [PhoneKeyboardBridge] and [HidCharMap], the same way Phone Keyboard
++ * mode does it. This file only says where each legend sits on a US keyboard, which is the
++ * starting point that [forHostLayout] then adapts to the layout chosen in settings.
 + */
-+
-+/**
-+ * Invisible character kept at the start of the hidden capture field. Without it the field
-+ * would be empty at the start, and pressing backspace in an empty field produces no text
-+ * change at all, so the host would never receive the backspace. Deleting the anchor is how
-+ * a backspace on an empty field becomes visible to us.
-+ */
-+internal const val DEFAULT_INPUT_ANCHOR = "\u200B"
-+
-+/** Once the local copy of the typed text grows past this, the capture field is reset. */
-+internal const val DEFAULT_INPUT_MAX_LOCAL_CHARS = 200
 +
 +internal data class HidKeyStroke(
 +    val keyCode: Int,
 +    val shift: Boolean = false,
-+)
-+
-+/** What the host has to do to turn the previous text into the new text. */
-+internal data class TextEdit(
-+    val backspaces: Int,
-+    val inserted: String,
 +)
 +
 +/**
@@ -82,58 +91,17 @@ index 0000000..55a3094
 +    ')' -> HidKeyStroke(KeyboardLayouts.KEY_0, shift = true)
 +    else -> null
 +}
-+
-+/**
-+ * Compares the text the host already has ([old]) with what the keyboard now holds ([new]).
-+ * The caret is always kept at the end of the field, so every change is "backspace back to the
-+ * first difference, then type the rest". That also covers autocorrect and tapped suggestions,
-+ * which replace a word rather than append to it.
-+ *
-+ * Only characters that were actually sent to the host count as backspaces, so deleting an
-+ * emoji we skipped never erases a real character on the host.
-+ */
-+internal fun diffTextEdit(old: String, new: String): TextEdit {
-+    val limit = minOf(old.length, new.length)
-+    var common = 0
-+    while (common < limit && old[common] == new[common]) common++
-+    val backspaces = old.substring(common).count { it == DEFAULT_INPUT_ANCHOR[0] || hidKeyStrokeFor(it) != null }
-+    return TextEdit(backspaces = backspaces, inserted = new.substring(common))
-+}
-+
-+/** Replays [this] edit as HID key presses through [sendKey] (keyCode, isPress). */
-+internal fun TextEdit.replay(sendKey: (keyCode: Int, isPress: Boolean) -> Unit) {
-+    repeat(backspaces) {
-+        sendKey(KeyboardLayouts.KEY_BACKSPACE, true)
-+        sendKey(KeyboardLayouts.KEY_BACKSPACE, false)
-+    }
-+    inserted.forEach { c ->
-+        val stroke = hidKeyStrokeFor(c) ?: return@forEach
-+        if (stroke.shift) sendKey(KeyboardLayouts.MOD_LSHIFT, true)
-+        sendKey(stroke.keyCode, true)
-+        sendKey(stroke.keyCode, false)
-+        if (stroke.shift) sendKey(KeyboardLayouts.MOD_LSHIFT, false)
-+    }
-+}
-+
-+/**
-+ * Whether the capture field should be wiped back to just the anchor. Never while the IME is
-+ * composing a word, because replacing the text under it would drop what is being typed.
-+ */
-+internal fun shouldResetCaptureField(text: String, isComposing: Boolean): Boolean {
-+    if (isComposing) return false
-+    return !text.startsWith(DEFAULT_INPUT_ANCHOR) ||
-+        text.contains('\n') ||
-+        text.length > DEFAULT_INPUT_MAX_LOCAL_CHARS
-+}
 diff --git a/app/src/main/java/dev/arnv/bluke/ui/DefaultInputView.kt b/app/src/main/java/dev/arnv/bluke/ui/DefaultInputView.kt
 new file mode 100644
-index 0000000..e1fe3d2
+index 0000000..eefa068
 --- /dev/null
 +++ b/app/src/main/java/dev/arnv/bluke/ui/DefaultInputView.kt
-@@ -0,0 +1,339 @@
+@@ -0,0 +1,431 @@
 +package dev.arnv.bluke.ui
 +
++import android.content.ClipboardManager
 +import android.content.Context
++import android.content.ContextWrapper
 +import android.content.SharedPreferences
 +import android.os.VibrationEffect
 +import android.os.Vibrator
@@ -158,17 +126,17 @@ index 0000000..e1fe3d2
 +import androidx.compose.foundation.layout.statusBarsPadding
 +import androidx.compose.foundation.shape.CircleShape
 +import androidx.compose.foundation.shape.RoundedCornerShape
-+import androidx.compose.foundation.text.BasicTextField
-+import androidx.compose.foundation.text.KeyboardOptions
 +import androidx.compose.material.icons.Icons
 +import androidx.compose.material.icons.filled.Keyboard
 +import androidx.compose.material.icons.filled.PlayArrow
 +import androidx.compose.material.icons.filled.SkipNext
 +import androidx.compose.material.icons.filled.SkipPrevious
 +import androidx.compose.material3.Icon
++import androidx.compose.material3.Text
 +import androidx.compose.runtime.Composable
 +import androidx.compose.runtime.DisposableEffect
 +import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.mutableIntStateOf
 +import androidx.compose.runtime.getValue
 +import androidx.compose.runtime.mutableStateOf
 +import androidx.compose.runtime.remember
@@ -178,23 +146,21 @@ index 0000000..e1fe3d2
 +import androidx.compose.ui.draw.alpha
 +import androidx.compose.ui.draw.clip
 +import androidx.compose.ui.draw.shadow
-+import androidx.compose.ui.focus.FocusRequester
-+import androidx.compose.ui.focus.focusRequester
 +import androidx.compose.ui.graphics.Color
-+import androidx.compose.ui.graphics.SolidColor
 +import androidx.compose.ui.graphics.vector.ImageVector
 +import androidx.compose.ui.platform.LocalContext
-+import androidx.compose.ui.platform.LocalFocusManager
-+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 +import androidx.compose.ui.platform.testTag
-+import androidx.compose.ui.text.TextRange
-+import androidx.compose.ui.text.input.ImeAction
-+import androidx.compose.ui.text.input.KeyboardCapitalization
-+import androidx.compose.ui.text.input.KeyboardType
-+import androidx.compose.ui.text.input.TextFieldValue
 +import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import androidx.compose.ui.viewinterop.AndroidView
++import androidx.lifecycle.Lifecycle
++import androidx.lifecycle.LifecycleEventObserver
++import androidx.lifecycle.compose.LocalLifecycleOwner
++import dev.arnv.bluke.RemoteVolumeKeyHost
 +import dev.arnv.bluke.bluetooth.BluetoothKeyboardManager
 +import dev.arnv.bluke.bluetooth.ConsumerControl
++import kotlinx.coroutines.channels.Channel
++import kotlinx.coroutines.delay
 +
 +private val DefaultScreenColor = Color(0xFF141218)
 +private val DefaultMediaKeyColor = Color(0xFF333333)
@@ -202,9 +168,6 @@ index 0000000..e1fe3d2
 +
 +/** True when the person last chose the phone's own keyboard over the built-in PC keyboard. */
 +private const val PREF_USE_PHONE_KEYBOARD = "default_input_use_phone_keyboard"
-+
-+private fun anchoredCaptureField() =
-+    TextFieldValue(DEFAULT_INPUT_ANCHOR, TextRange(DEFAULT_INPUT_ANCHOR.length))
 +
 +/**
 + * "Default" input mode, portrait only, three stacked sections of different sizes:
@@ -216,8 +179,9 @@ index 0000000..e1fe3d2
 + *     as an alternative for voice typing, emoji and other languages.
 + *
 + * The built-in keyboard sends real HID key presses (see [BuiltInKeyboardPanel]). The system
-+ * keyboard can only type into a text field, so a hidden one captures what it produces and
-+ * [diffTextEdit] / [replay] turn that into Bluetooth HID key presses.
++ * keyboard is handled the way Phone Keyboard mode handles it: an invisible [HidInputView] turns
++ * everything it types into keystrokes right away ([PhoneKeyboardBridge]), translated for the host
++ * layout chosen in Keyboard settings. Both keyboards follow that same layout.
 + */
 +@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 +@Composable
@@ -226,10 +190,14 @@ index 0000000..e1fe3d2
 +    sharedPrefs: SharedPreferences,
 +) {
 +    val context = LocalContext.current
-+    val keyboardController = LocalSoftwareKeyboardController.current
-+    val focusManager = LocalFocusManager.current
-+    val focusRequester = remember { FocusRequester() }
 +    val isImeVisible = WindowInsets.isImeVisible
++
++    val hostLayout = remember(sharedPrefs) {
++        HostLayouts.byId(sharedPrefs.getString(HOST_LAYOUT_PREFERENCE, null))
++    }
++    val unicodeMode = remember(sharedPrefs) {
++        UnicodeEntry.UnicodeEntryMode.byId(sharedPrefs.getString(UNICODE_ENTRY_MODE_PREFERENCE, null))
++    }
 +
 +    // Same preferences the standalone Touchpad mode uses, so tuning it there applies here too.
 +    val isVibrationEnabled = remember { sharedPrefs.getBoolean("touchpad_vibration_enabled", true) }
@@ -253,14 +221,59 @@ index 0000000..e1fe3d2
 +    var builtInVisible by remember { mutableStateOf(true) }
 +    val isKeyboardVisible = if (usePhoneKeyboard) isImeVisible else builtInVisible
 +
-+    var captureField by remember { mutableStateOf(anchoredCaptureField()) }
-+    // The text the host is known to have, as far as this screen has typed it.
-+    var sentText by remember { mutableStateOf(DEFAULT_INPUT_ANCHOR) }
++    // Everything the phone keyboard types becomes strokes here, drained in order by one consumer
++    // and paced a few milliseconds apart so a host does not merge fast repeats of one key.
++    val strokeQueue = remember { Channel<Pair<Int, Boolean>>(Channel.UNLIMITED) }
++    LaunchedEffect(strokeQueue) {
++        for ((code, press) in strokeQueue) {
++            btManager.sendKey(code, press)
++            delay(4)
++        }
++    }
++    val latch = remember { ModifierLatch() }
++    // The latch is plain state mutated outside composition; bumping this redraws the key bar.
++    var latchRevision by remember { mutableIntStateOf(0) }
++    var droppedNotice by remember { mutableStateOf<String?>(null) }
++    val bridge = remember(hostLayout, unicodeMode) {
++        PhoneKeyboardBridge(
++            hostLayout = { hostLayout },
++            unicodeMode = { unicodeMode },
++            modifiers = latch,
++            emit = { strokes ->
++                strokes.forEach { strokeQueue.trySend(it) }
++                droppedNotice = null
++                latchRevision++
++            },
++            onDropped = { droppedNotice = it },
++        )
++    }
++
++    fun sendClipboard() {
++        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
++        val clip = clipboard?.primaryClip
++        val text = if (clip != null && clip.itemCount > 0) {
++            clip.getItemAt(0).coerceToText(context).toString()
++        } else ""
++        if (text.isEmpty()) return
++        // Typed as plain text, so a latched modifier cannot turn it into a string of shortcuts.
++        val translation = HidCharMap.translate(text, hostLayout, unicodeMode)
++        translation.events.forEach { strokeQueue.trySend(it.keyCode to it.isPress) }
++        droppedNotice = translation.droppedChars.takeIf { it.isNotEmpty() }
++    }
++
++    val inputView = remember(bridge) {
++        HidInputView(
++            context = context,
++            bridge = bridge,
++            onComposingChanged = {},
++            onKeystroke = { triggerVibration(10) },
++            onPaste = { sendClipboard() },
++        )
++    }
 +
 +    fun showKeyboard() {
 +        if (usePhoneKeyboard) {
-+            runCatching { focusRequester.requestFocus() }
-+            keyboardController?.show()
++            inputView.showKeyboard()
 +        } else {
 +            builtInVisible = true
 +        }
@@ -268,7 +281,7 @@ index 0000000..e1fe3d2
 +
 +    fun hideKeyboard() {
 +        if (usePhoneKeyboard) {
-+            keyboardController?.hide()
++            inputView.hideKeyboard()
 +        } else {
 +            builtInVisible = false
 +        }
@@ -282,21 +295,57 @@ index 0000000..e1fe3d2
 +    }
 +
 +    // Open straight into the typing layout, as if the keyboard were part of the screen, and make
-+    // sure only one of the two keyboards is ever up.
-+    LaunchedEffect(usePhoneKeyboard) {
++    // sure only one of the two keyboards is ever up. The short delay lets the view attach first;
++    // some keyboards ignore an earlier request.
++    LaunchedEffect(usePhoneKeyboard, inputView) {
 +        if (usePhoneKeyboard) {
-+            showKeyboard()
++            delay(150)
++            inputView.showKeyboard()
 +        } else {
-+            keyboardController?.hide()
-+            focusManager.clearFocus()
++            inputView.hideKeyboard()
 +        }
 +    }
 +
 +    // Leaving the screen mid-press must never leave a key or media button held on the host.
 +    DisposableEffect(btManager) {
 +        onDispose {
++            strokeQueue.close()
++            latch.clear()
 +            btManager.sendConsumerControl(null)
-+            btManager.sendKey(KeyboardLayouts.MOD_LSHIFT, false)
++            btManager.releaseAllInputs()
++        }
++    }
++
++    // The phone's volume buttons control the host's volume while this screen is in the
++    // foreground, the same way they do in Multimedia mode. Unlike Multimedia mode this is
++    // always on here and does not depend on the "Volume buttons control host volume" setting.
++    val lifecycleOwner = LocalLifecycleOwner.current
++    val volumeKeyHost = remember(context) { context.findDefaultVolumeKeyHost() }
++    var isForeground by remember {
++        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
++    }
++    DisposableEffect(lifecycleOwner) {
++        val observer = LifecycleEventObserver { _, event ->
++            when (event) {
++                Lifecycle.Event.ON_START -> isForeground = true
++                Lifecycle.Event.ON_STOP -> isForeground = false
++                else -> Unit
++            }
++        }
++        lifecycleOwner.lifecycle.addObserver(observer)
++        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
++    }
++    DisposableEffect(volumeKeyHost, isForeground, btManager) {
++        if (isForeground) {
++            volumeKeyHost?.setRemoteVolumeKeyHandler { keyCode, isPressed ->
++                consumerControlForHardwareVolumeKey(keyCode)?.let { control ->
++                    btManager.sendConsumerControl(if (isPressed) control else null)
++                }
++            }
++        }
++        onDispose {
++            volumeKeyHost?.setRemoteVolumeKeyHandler(null)
++            btManager.sendConsumerControl(null)
 +        }
 +    }
 +
@@ -398,45 +447,48 @@ index 0000000..e1fe3d2
 +            // The phone keyboard sits below this Column's bottom edge (see imePadding above).
 +            // The bar goes right above it, and the invisible field is what the keyboard types into.
 +            if (isImeVisible) {
++                val latchStates = remember(latchRevision) { latch.snapshot() }
 +                DefaultKeyboardBar(
 +                    activeModifiers = emptyList(),
 +                    onClearModifier = {},
 +                    isSystemKeyboard = true,
 +                    onSwitchKeyboard = { switchKeyboard() },
 +                    onHide = { hideKeyboard() },
++                    extraKeys = {
++                        SystemKeyChip("Esc", "Escape", null) { bridge.tapKey(KeyboardLayouts.KEY_ESC) }
++                        SystemKeyChip("Tab", "Tab", null) { bridge.tapKey(KeyboardLayouts.KEY_TAB) }
++                        listOf(
++                            Triple("Ctrl", "Control", KeyboardLayouts.MOD_LCTRL),
++                            Triple("Alt", "Alt", KeyboardLayouts.MOD_LALT),
++                            Triple("Win", "Windows or Command", KeyboardLayouts.MOD_LWIN),
++                        ).forEach { (name, description, code) ->
++                            SystemKeyChip(
++                                label = name,
++                                description = description,
++                                latched = latchStates[code] ?: ModifierLatch.State.OFF,
++                            ) {
++                                latch.tap(code)
++                                latchRevision++
++                            }
++                        }
++                        SystemKeyChip("Paste", "Type the clipboard on the host", null) { sendClipboard() }
++                    },
 +                )
 +            }
-+            BasicTextField(
-+                value = captureField,
-+                onValueChange = { incoming ->
-+                    diffTextEdit(sentText, incoming.text).replay(btManager::sendKey)
-+
-+                    // Keep the caret at the end so the next edit lands where the host's cursor is.
-+                    var next = incoming.copy(selection = TextRange(incoming.text.length))
-+                    if (shouldResetCaptureField(next.text, isComposing = next.composition != null)) {
-+                        next = anchoredCaptureField()
-+                    }
-+                    captureField = next
-+                    sentText = next.text
-+                },
-+                modifier = Modifier
-+                    .size(1.dp)
-+                    .alpha(0f)
-+                    .focusRequester(focusRequester)
-+                    .testTag("default_capture_field"),
-+                textStyle = androidx.compose.ui.text.TextStyle(color = Color.Transparent),
-+                cursorBrush = SolidColor(Color.Transparent),
-+                keyboardOptions = KeyboardOptions(
-+                    capitalization = KeyboardCapitalization.None,
-+                    // Corrections would show up on the host as typed-then-erased text.
-+                    autoCorrectEnabled = false,
-+                    keyboardType = KeyboardType.Text,
-+                    imeAction = ImeAction.Default,
-+                ),
-+            )
++            // Zero-size host for the view that owns the phone keyboard's connection.
++            AndroidView(factory = { inputView }, modifier = Modifier.size(1.dp).alpha(0f))
++            droppedNotice?.let { dropped ->
++                Text(
++                    text = "Skipped \"$dropped\" - not on a ${hostLayout.displayName} keyboard",
++                    color = Color.White.copy(alpha = 0.7f),
++                    fontSize = 11.sp,
++                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
++                )
++            }
 +        } else if (builtInVisible) {
 +            BuiltInKeyboardPanel(
 +                btManager = btManager,
++                hostLayout = hostLayout,
 +                triggerVibration = triggerVibration,
 +                onSwitchToSystemKeyboard = { switchKeyboard() },
 +                onHide = { hideKeyboard() },
@@ -470,12 +522,18 @@ index 0000000..e1fe3d2
 +        },
 +    )
 +}
++
++private tailrec fun Context.findDefaultVolumeKeyHost(): RemoteVolumeKeyHost? = when (this) {
++    is RemoteVolumeKeyHost -> this
++    is ContextWrapper -> if (baseContext === this) null else baseContext.findDefaultVolumeKeyHost()
++    else -> null
++}
 diff --git a/app/src/main/java/dev/arnv/bluke/ui/DefaultKeyboard.kt b/app/src/main/java/dev/arnv/bluke/ui/DefaultKeyboard.kt
 new file mode 100644
-index 0000000..14ddf95
+index 0000000..6f1f733
 --- /dev/null
 +++ b/app/src/main/java/dev/arnv/bluke/ui/DefaultKeyboard.kt
-@@ -0,0 +1,383 @@
+@@ -0,0 +1,435 @@
 +package dev.arnv.bluke.ui
 +
 +import android.os.SystemClock
@@ -487,6 +545,7 @@ index 0000000..14ddf95
 +import androidx.compose.foundation.layout.Box
 +import androidx.compose.foundation.layout.Column
 +import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.RowScope
 +import androidx.compose.foundation.layout.Spacer
 +import androidx.compose.foundation.layout.fillMaxHeight
 +import androidx.compose.foundation.layout.fillMaxWidth
@@ -555,6 +614,8 @@ index 0000000..14ddf95
 +    onSwitchKeyboard: () -> Unit,
 +    onHide: () -> Unit,
 +    modifier: Modifier = Modifier,
++    /** Extra keys shown next to the modifier chips, used for what a phone keyboard lacks. */
++    extraKeys: @Composable RowScope.() -> Unit = {},
 +) {
 +    Row(
 +        modifier = modifier
@@ -573,6 +634,7 @@ index 0000000..14ddf95
 +                onClick = { onClearModifier(activeModifier) },
 +            )
 +        }
++        extraKeys()
 +        Spacer(Modifier.weight(1f))
 +
 +        val switchLabel = if (isSystemKeyboard) "PC keyboard" else "Phone keyboard"
@@ -607,6 +669,48 @@ index 0000000..14ddf95
 +                .clickable(onClickLabel = "Hide keyboard", onClick = onHide)
 +                .padding(3.dp)
 +                .testTag("default_keyboard_hide"),
++        )
++    }
++}
++
++/**
++ * A key on the bar above the phone keyboard, for the keys a phone keyboard has no room for:
++ * Esc, Tab and the latching modifiers. [latched] is null for a plain key.
++ */
++@Composable
++internal fun SystemKeyChip(
++    label: String,
++    description: String,
++    latched: ModifierLatch.State?,
++    onClick: () -> Unit,
++) {
++    val primary = MaterialTheme.colorScheme.primary
++    val on = latched != null && latched != ModifierLatch.State.OFF
++    val locked = latched == ModifierLatch.State.LOCKED
++    val shape = RoundedCornerShape(8.dp)
++    Box(
++        modifier = Modifier
++            .clip(shape)
++            .background(if (locked) primary else Color.White.copy(alpha = 0.10f))
++            .border(1.dp, if (on) primary else Color.Transparent, shape)
++            .semantics {
++                contentDescription = when {
++                    locked -> "$description locked"
++                    on -> "$description on"
++                    else -> description
++                }
++            }
++            .clickable(onClickLabel = description, onClick = onClick)
++            .padding(horizontal = 8.dp, vertical = 4.dp)
++            .testTag("default_system_key_$label"),
++        contentAlignment = Alignment.Center,
++    ) {
++        Text(
++            text = label,
++            color = if (locked) MaterialTheme.colorScheme.onPrimary else KeyTextColor,
++            fontSize = 11.sp,
++            fontWeight = FontWeight.Medium,
++            maxLines = 1,
 +        )
 +    }
 +}
@@ -658,6 +762,7 @@ index 0000000..14ddf95
 +@Composable
 +internal fun BuiltInKeyboardPanel(
 +    btManager: BluetoothKeyboardManager,
++    hostLayout: HostLayouts.HostLayout,
 +    triggerVibration: (Long) -> Unit,
 +    onSwitchToSystemKeyboard: () -> Unit,
 +    onHide: () -> Unit,
@@ -665,8 +770,9 @@ index 0000000..14ddf95
 +) {
 +    // Read inside touch handlers, so it is a State object rather than a delegated property.
 +    val modsState = remember { mutableStateOf(StickyModifiers()) }
-+    // Keys that borrowed a Shift press for their own symbol, until their finger lifts.
-+    val shiftAdded = remember { mutableMapOf<String, Boolean>() }
++    // Keys that borrowed a Shift or AltGr press for their own symbol (shift, altGr), until their
++    // finger lifts.
++    val borrowed = remember { mutableMapOf<String, Pair<Boolean, Boolean>>() }
 +    var layer by remember { mutableStateOf(DefaultKeyboardLayer.LETTERS) }
 +    val capsLockOn by btManager.capsLockState.collectAsState()
 +
@@ -682,7 +788,10 @@ index 0000000..14ddf95
 +
 +    val mods = modsState.value
 +    val uppercase = capsLockOn xor (mods.shift != ModifierState.OFF)
-+    val rows = defaultKeyboardRows(layer)
++    // The legends stay QWERTY, but each key presses what the host's layout reads as that legend.
++    val rows = remember(layer, hostLayout) {
++        defaultKeyboardRows(layer).map { row -> row.map { it.forHostLayout(hostLayout) } }
++    }
 +
 +    Column(
 +        modifier = modifier
@@ -721,13 +830,14 @@ index 0000000..14ddf95
 +                                    onPress = {
 +                                        triggerVibration(10)
 +                                        val result = keyDown(def, modsState.value)
-+                                        shiftAdded[def.id] = result.addedShift
++                                        borrowed[def.id] = result.addedShift to result.addedAltGr
 +                                        modsState.value = result.state
 +                                        send(result.events)
 +                                    },
 +                                    onRelease = {
-+                                        val added = shiftAdded.remove(def.id) ?: false
-+                                        send(keyUp(def, added))
++                                        val (addedShift, addedAltGr) =
++                                            borrowed.remove(def.id) ?: (false to false)
++                                        send(keyUp(def, addedShift, addedAltGr))
 +                                    },
 +                                    onTap = {},
 +                                )
@@ -861,10 +971,10 @@ index 0000000..14ddf95
 +}
 diff --git a/app/src/main/java/dev/arnv/bluke/ui/DefaultKeyboardModel.kt b/app/src/main/java/dev/arnv/bluke/ui/DefaultKeyboardModel.kt
 new file mode 100644
-index 0000000..7fd71e0
+index 0000000..912a170
 --- /dev/null
 +++ b/app/src/main/java/dev/arnv/bluke/ui/DefaultKeyboardModel.kt
-@@ -0,0 +1,359 @@
+@@ -0,0 +1,395 @@
 +package dev.arnv.bluke.ui
 +
 +/**
@@ -943,6 +1053,10 @@ index 0000000..7fd71e0
 +    val description: String = label,
 +    /** Lower-case a-z keys, whose legend follows Shift and Caps Lock. */
 +    val isLetter: Boolean = false,
++    /** The character a [DefaultKeyKind.CHARACTER] key types, so it can follow the host layout. */
++    val char: Char? = null,
++    /** True when the host layout reaches this character through AltGr (Right Alt). */
++    val needsAltGr: Boolean = false,
 +)
 +
 +/** One HID key press or release. */
@@ -987,6 +1101,7 @@ index 0000000..7fd71e0
 +        keyCode = stroke.keyCode,
 +        needsShift = stroke.shift,
 +        isLetter = c in 'a'..'z',
++        char = c,
 +    )
 +}
 +
@@ -1001,6 +1116,7 @@ index 0000000..7fd71e0
 +        keyCode = stroke.keyCode,
 +        weight = weight,
 +        description = "Space",
++        char = ' ',
 +    )
 +}
 +
@@ -1085,6 +1201,22 @@ index 0000000..7fd71e0
 +/** What a key should print: letters follow Shift and Caps Lock, everything else is fixed. */
 +internal fun DefaultKeyDef.displayLabel(uppercase: Boolean): String =
 +    if (isLetter && uppercase) label.uppercase() else label
++
++/**
++ * The same key as it must be pressed on a host that uses [layout].
++ *
++ * The legends are fixed (this is a QWERTY keyboard), but HID sends key positions, so on an
++ * AZERTY host the "a" legend has to press the position that host reads as "a". Keys the layout
++ * has no direct key for, and all non-character keys, keep their US position. A dead key (such as
++ * the grave accent on some layouts) behaves like the physical key does: it arms an accent that the
++ * next key completes.
++ */
++internal fun DefaultKeyDef.forHostLayout(layout: HostLayouts.HostLayout): DefaultKeyDef {
++    if (kind != DefaultKeyKind.CHARACTER) return this
++    val typed = char ?: return this
++    val stroke = layout.direct[typed] ?: return this
++    return copy(keyCode = stroke.keyCode, needsShift = stroke.shift, needsAltGr = stroke.altGr)
++}
 +
 +// ---------------------------------------------------------------------------------------------
 +// Sticky modifiers
@@ -1184,7 +1316,8 @@ index 0000000..7fd71e0
 +
 +/** Releases every modifier on the host. Safe to send when nothing is held. */
 +internal fun releaseAllModifierEvents(): List<DefaultHidEvent> =
-+    StickyModifier.entries.map { DefaultHidEvent(it.keyCode, isPress = false) }
++    StickyModifier.entries.map { DefaultHidEvent(it.keyCode, isPress = false) } +
++        DefaultHidEvent(KeyboardLayouts.MOD_RALT, isPress = false)
 +
 +// ---------------------------------------------------------------------------------------------
 +// Key presses
@@ -1195,6 +1328,8 @@ index 0000000..7fd71e0
 +    /** True when a Shift press was added just for this key, and must be released with it. */
 +    val addedShift: Boolean,
 +    val state: StickyModifiers,
++    /** True when an AltGr press was added just for this key, and must be released with it. */
++    val addedAltGr: Boolean = false,
 +)
 +
 +/**
@@ -1208,58 +1343,66 @@ index 0000000..7fd71e0
 +    val addShift = key.needsShift && mods.shift == ModifierState.OFF
 +    val events = mutableListOf<DefaultHidEvent>()
 +    if (addShift) events += DefaultHidEvent(KeyboardLayouts.MOD_LSHIFT, isPress = true)
++    if (key.needsAltGr) events += DefaultHidEvent(KeyboardLayouts.MOD_RALT, isPress = true)
 +    events += DefaultHidEvent(key.keyCode, isPress = true)
 +    StickyModifier.entries.forEach { modifier ->
 +        if (mods.stateOf(modifier) == ModifierState.ONE_SHOT) {
 +            events += DefaultHidEvent(modifier.keyCode, isPress = false)
 +        }
 +    }
-+    return KeyDownResult(events = events, addedShift = addShift, state = mods.consumeOneShots())
++    return KeyDownResult(
++        events = events,
++        addedShift = addShift,
++        state = mods.consumeOneShots(),
++        addedAltGr = key.needsAltGr,
++    )
 +}
 +
 +/** The finger lifts. The host gets the key release, which also stops its auto-repeat. */
-+internal fun keyUp(key: DefaultKeyDef, addedShift: Boolean): List<DefaultHidEvent> {
++internal fun keyUp(
++    key: DefaultKeyDef,
++    addedShift: Boolean,
++    addedAltGr: Boolean = false,
++): List<DefaultHidEvent> {
 +    val events = mutableListOf<DefaultHidEvent>()
 +    events += DefaultHidEvent(key.keyCode, isPress = false)
++    if (addedAltGr) events += DefaultHidEvent(KeyboardLayouts.MOD_RALT, isPress = false)
 +    if (addedShift) events += DefaultHidEvent(KeyboardLayouts.MOD_LSHIFT, isPress = false)
 +    return events
 +}
 diff --git a/app/src/main/java/dev/arnv/bluke/ui/HomeScreen.kt b/app/src/main/java/dev/arnv/bluke/ui/HomeScreen.kt
-index 6d09d21..5a4a6ca 100644
+index a83305e..fe64e87 100644
 --- a/app/src/main/java/dev/arnv/bluke/ui/HomeScreen.kt
 +++ b/app/src/main/java/dev/arnv/bluke/ui/HomeScreen.kt
-@@ -427,11 +427,14 @@ fun HomeScreen(
+@@ -428,9 +428,11 @@ fun HomeScreen(
          }
      }
  
--    // Toggle orientation and full-screen layout helper automatically
--    LaunchedEffect(isKeyboardActive) {
-+    // Toggle orientation and full-screen layout helper automatically.
-+    // The Default mode is the exception: it stays in portrait with the system bars visible,
-+    // because it shares the screen with the phone's own keyboard.
-+    LaunchedEffect(isKeyboardActive, launchMode) {
-         val activity = context as? Activity ?: return@LaunchedEffect
-         val window = activity.window ?: return@LaunchedEffect
--        if (isKeyboardActive) {
-+        val immersiveLandscape = isKeyboardActive && launchMode != InputMode.DEFAULT.id
-+        if (immersiveLandscape) {
-             try {
-                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-             } catch (e: Exception) {
-@@ -621,7 +624,7 @@ fun HomeScreen(
+-    // Phone Keyboard mode needs the soft keyboard, which cannot share the screen with the
+-    // forced-landscape immersive plate - so it stays portrait with system bars, like the home screen.
+-    val immersiveKeyboard = isKeyboardActive && launchMode != InputMode.PHONE_KEYBOARD.id
++    // Phone Keyboard and Default modes need the soft keyboard, which cannot share the screen with the
++    // forced-landscape immersive plate - so they stay portrait with system bars, like the home screen.
++    val immersiveKeyboard = isKeyboardActive &&
++        launchMode != InputMode.PHONE_KEYBOARD.id &&
++        launchMode != InputMode.DEFAULT.id
+ 
+     // Toggle orientation and full-screen layout helper automatically
+     LaunchedEffect(immersiveKeyboard) {
+@@ -626,7 +628,7 @@ fun HomeScreen(
              }
  
              when (launchMode) {
--                1, 2, 4 -> {
-+                1, 2, 4, 5 -> {
+-                1, 2, 4, InputMode.PHONE_KEYBOARD.id -> {
++                1, 2, 4, InputMode.PHONE_KEYBOARD.id, InputMode.DEFAULT.id -> {
                      val darkScheme = darkColorScheme(
                          primary = MaterialTheme.colorScheme.primary,
                          background = Color(0xFF141218),
-@@ -669,6 +672,12 @@ fun HomeScreen(
-                                     isConnected = isConnected,
+@@ -686,6 +688,12 @@ fun HomeScreen(
+                                     releaseAll = btManager::releaseAllInputs,
                                  )
                              }
-+                            5 -> {
++                            InputMode.DEFAULT.id -> {
 +                                DefaultInputView(
 +                                    btManager = btManager,
 +                                    sharedPrefs = sharedPrefs,
@@ -1268,61 +1411,80 @@ index 6d09d21..5a4a6ca 100644
                          }
                      }
                  }
-@@ -1278,6 +1287,7 @@ fun HomeScreen(
-                                     1 -> Icons.Default.Mouse
+@@ -1296,6 +1304,7 @@ fun HomeScreen(
                                      2 -> Icons.Default.SportsEsports
                                      4 -> Icons.Filled.SmartDisplay
-+                                    5 -> Icons.Default.ViewAgenda
+                                     InputMode.PHONE_KEYBOARD.id -> Icons.Default.PhoneAndroid
++                                    InputMode.DEFAULT.id -> Icons.Default.ViewAgenda
                                      else -> Icons.Default.Keyboard
                                  }
                                  Icon(
-@@ -1310,6 +1320,7 @@ fun HomeScreen(
-                                     1 -> "Launch Touchpad"
-                                     2 -> "Launch Gamepad"
-                                     4 -> "Launch Multimedia"
-+                                    5 -> "Launch Default"
-                                     else -> "Launch Keyboard"
+@@ -1329,6 +1338,7 @@ fun HomeScreen(
+                                     2 -> resourceContext.getString(R.string.ui_launch_gamepad)
+                                     4 -> resourceContext.getString(R.string.ui_launch_multimedia)
+                                     InputMode.PHONE_KEYBOARD.id -> resourceContext.getString(R.string.ui_phone_keyboard)
++                                    InputMode.DEFAULT.id -> resourceContext.getString(R.string.ui_launch_default)
+                                     else -> resourceContext.getString(R.string.ui_launch_keyboard)
                                  }
                                  Icon(
 diff --git a/app/src/main/java/dev/arnv/bluke/ui/InputMode.kt b/app/src/main/java/dev/arnv/bluke/ui/InputMode.kt
-index e196e8f..cb910e7 100644
+index 2993a15..ac02f68 100644
 --- a/app/src/main/java/dev/arnv/bluke/ui/InputMode.kt
 +++ b/app/src/main/java/dev/arnv/bluke/ui/InputMode.kt
-@@ -14,6 +14,9 @@ enum class InputMode(
-     TOUCHPAD(1, "touchpad", "Touchpad"),
-     GAMEPAD(2, "gamepad", "Gamepad"),
+@@ -8,7 +8,7 @@ private const val INPUT_MODE_CYCLE_VERSION_PREFERENCE = "cycle_connection_modes_
+ 
+ // Bumped whenever a mode joins the defaults. An untouched older default is upgraded once per bump,
+ // so a mode the user unticks afterwards stays unticked even though the set now looks like an old default.
+-private const val INPUT_MODE_CYCLE_VERSION = 1
++private const val INPUT_MODE_CYCLE_VERSION = 2
+ 
+ enum class InputMode(
+     val id: Int,
+@@ -21,6 +21,9 @@ enum class InputMode(
      MEDIA_PRESENTATION(4, "media_presentation", "Multimedia"),
+     // Id 3 belonged to a removed mode and is migrated away, so it is not reused.
+     PHONE_KEYBOARD(5, "phone_keyboard", "Phone Keyboard"),
 +    // Portrait screen: multimedia row, large trackpad, then a built-in PC-style keyboard
 +    // (the phone's own keyboard stays available as an alternative for voice typing and emoji).
-+    DEFAULT(5, "default", "Default"),
++    DEFAULT(6, "default", "Default"),
      ;
  
      companion object {
-@@ -22,13 +25,17 @@ enum class InputMode(
- }
- 
- private val legacyDefaultModeKeys = setOf("keyboard", "touchpad", "gamepad")
-+// What "all modes" meant before the Default mode existed.
-+private val previousDefaultModeKeys = setOf("keyboard", "touchpad", "gamepad", "media_presentation")
+@@ -32,6 +35,7 @@ enum class InputMode(
+ private val legacyDefaultModeKeySets = setOf(
+     setOf("keyboard", "touchpad", "gamepad"),
+     setOf("keyboard", "touchpad", "gamepad", "media_presentation"),
++    setOf("keyboard", "touchpad", "gamepad", "media_presentation", "phone_keyboard"),
+ )
  private const val REMOVED_MOUSE_MODE_KEY = "mouse"
  private const val REMOVED_KEYBOARD_TOUCHPAD_MODE_KEY = "keyboard_touchpad"
- val defaultInputModeKeys: Set<String> = InputMode.entries.mapTo(linkedSetOf()) { it.preferenceKey }
- 
- fun normalizeInputModeKeys(savedKeys: Set<String>?): Set<String> {
-     val normalized = when {
--        savedKeys == null || savedKeys == legacyDefaultModeKeys -> defaultInputModeKeys
-+        savedKeys == null ||
-+            savedKeys == legacyDefaultModeKeys ||
-+            savedKeys == previousDefaultModeKeys -> defaultInputModeKeys
-         else -> savedKeys.mapNotNullTo(linkedSetOf()) { key ->
-             when (key) {
-                 REMOVED_MOUSE_MODE_KEY -> InputMode.MEDIA_PRESENTATION.preferenceKey
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 18fd1e4..8908dbd 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -89,6 +89,7 @@
+     <string name="ui_keep_audio_on_this_phone">Keep audio on this phone</string>
+     <string name="ui_best_effort_workaround_when_a_host_takes_over_phone_audio">Best-effort workaround when a host takes over phone audio</string>
+     <string name="ui_volume_buttons_control_host_volume">Volume buttons control host volume</string>
++    <string name="ui_volume_buttons_host_volume_subtitle">While Multimedia is open. Default mode always does this.</string>
+     <string name="ui_only_while_multimedia_is_open">Only while Multimedia is open</string>
+     <string name="ui_controller_compatibility">Controller compatibility</string>
+     <string name="ui_use_native_for_windows_linux_games_android_for_games_on_android_or_web_w">Use Native for Windows/Linux games, Android for games on Android, or Web when a browser game ignores directions. All modes switch live without reconnecting. After updating to the shared controller descriptor, forget both devices and pair again once. Games may not support Share or touchpad-click.</string>
+@@ -296,6 +297,8 @@
+     <string name="ui_launch_touchpad">Launch Touchpad</string>
+     <string name="ui_launch_gamepad">Launch Gamepad</string>
+     <string name="ui_launch_multimedia">Launch Multimedia</string>
++    <string name="ui_launch_default">Launch Default</string>
++    <string name="ui_default_mode">Default</string>
+     <string name="ui_launch_keyboard">Launch Keyboard</string>
+     <string name="ui_launch_icon">Launch Icon</string>
+     <string name="ui_having_trouble_connecting">Having trouble connecting?</string>
 diff --git a/app/src/test/java/dev/arnv/bluke/ui/DefaultInputTextTest.kt b/app/src/test/java/dev/arnv/bluke/ui/DefaultInputTextTest.kt
 new file mode 100644
-index 0000000..60db0d1
+index 0000000..196de48
 --- /dev/null
 +++ b/app/src/test/java/dev/arnv/bluke/ui/DefaultInputTextTest.kt
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,61 @@
 +package dev.arnv.bluke.ui
 +
 +import org.junit.Assert.assertEquals
@@ -1332,17 +1494,6 @@ index 0000000..60db0d1
 +import org.junit.Test
 +
 +class DefaultInputTextTest {
-+    private fun TextEdit.keys(): List<Pair<Int, Boolean>> {
-+        val events = mutableListOf<Pair<Int, Boolean>>()
-+        replay { keyCode, isPress -> events += keyCode to isPress }
-+        return events
-+    }
-+
-+    private fun tap(keyCode: Int) = listOf(keyCode to true, keyCode to false)
-+
-+    private fun shiftedTap(keyCode: Int) =
-+        listOf(KeyboardLayouts.MOD_LSHIFT to true) + tap(keyCode) + listOf(KeyboardLayouts.MOD_LSHIFT to false)
-+
 +    @Test
 +    fun lettersAndDigitsMapToUsKeys() {
 +        assertEquals(HidKeyStroke(KeyboardLayouts.KEY_A), hidKeyStrokeFor('a'))
@@ -1392,92 +1543,15 @@ index 0000000..60db0d1
 +        assertNull(hidKeyStrokeFor('é'))
 +        assertNull(hidKeyStrokeFor('ह'))
 +        assertNull(hidKeyStrokeFor("😀"[0]))
-+        assertNull(hidKeyStrokeFor(DEFAULT_INPUT_ANCHOR[0]))
-+    }
-+
-+    @Test
-+    fun appendingTextTypesOnlyTheNewCharacters() {
-+        val edit = diffTextEdit(DEFAULT_INPUT_ANCHOR + "he", DEFAULT_INPUT_ANCHOR + "hey")
-+        assertEquals(TextEdit(backspaces = 0, inserted = "y"), edit)
-+        assertEquals(tap(KeyboardLayouts.KEY_Y), edit.keys())
-+    }
-+
-+    @Test
-+    fun uppercaseWrapsTheKeyInShift() {
-+        val edit = diffTextEdit(DEFAULT_INPUT_ANCHOR, DEFAULT_INPUT_ANCHOR + "H")
-+        assertEquals(shiftedTap(KeyboardLayouts.KEY_H), edit.keys())
-+    }
-+
-+    @Test
-+    fun deletingTypedTextSendsBackspaces() {
-+        val edit = diffTextEdit(DEFAULT_INPUT_ANCHOR + "abc", DEFAULT_INPUT_ANCHOR + "a")
-+        assertEquals(TextEdit(backspaces = 2, inserted = ""), edit)
-+        assertEquals(tap(KeyboardLayouts.KEY_BACKSPACE) + tap(KeyboardLayouts.KEY_BACKSPACE), edit.keys())
-+    }
-+
-+    @Test
-+    fun backspaceOnAnEmptyFieldReachesTheHostThroughTheAnchor() {
-+        val edit = diffTextEdit(DEFAULT_INPUT_ANCHOR, "")
-+        assertEquals(TextEdit(backspaces = 1, inserted = ""), edit)
-+    }
-+
-+    @Test
-+    fun replacingAWordBacksUpToTheFirstDifference() {
-+        // Tapping a suggestion turns "teh" into "the ": back up over "eh", then type "he ".
-+        val edit = diffTextEdit(DEFAULT_INPUT_ANCHOR + "teh", DEFAULT_INPUT_ANCHOR + "the ")
-+        assertEquals(TextEdit(backspaces = 2, inserted = "he "), edit)
-+    }
-+
-+    @Test
-+    fun deletingACharacterWeSkippedDoesNotEraseHostText() {
-+        val edit = diffTextEdit(DEFAULT_INPUT_ANCHOR + "a😀", DEFAULT_INPUT_ANCHOR + "a")
-+        assertEquals(0, edit.backspaces)
-+    }
-+
-+    @Test
-+    fun skippedCharactersAreNotTyped() {
-+        val edit = diffTextEdit(DEFAULT_INPUT_ANCHOR, DEFAULT_INPUT_ANCHOR + "aéb")
-+        assertEquals(tap(KeyboardLayouts.KEY_A) + tap(KeyboardLayouts.KEY_B), edit.keys())
-+    }
-+
-+    @Test
-+    fun unchangedTextSendsNothing() {
-+        val edit = diffTextEdit(DEFAULT_INPUT_ANCHOR + "abc", DEFAULT_INPUT_ANCHOR + "abc")
-+        assertEquals(TextEdit(0, ""), edit)
-+        assertTrue(edit.keys().isEmpty())
-+    }
-+
-+    @Test
-+    fun enterIsTypedAsEnter() {
-+        val edit = diffTextEdit(DEFAULT_INPUT_ANCHOR + "hi", DEFAULT_INPUT_ANCHOR + "hi\n")
-+        assertEquals(tap(KeyboardLayouts.KEY_ENTER), edit.keys())
-+    }
-+
-+    @Test
-+    fun captureFieldIsNeverResetWhileComposing() {
-+        assertFalse(shouldResetCaptureField("no anchor", isComposing = true))
-+        assertFalse(shouldResetCaptureField(DEFAULT_INPUT_ANCHOR + "x".repeat(500), isComposing = true))
-+    }
-+
-+    @Test
-+    fun captureFieldResetsWhenAnchorIsGoneOrTextIsLongOrHasNewline() {
-+        assertTrue(shouldResetCaptureField("", isComposing = false))
-+        assertTrue(shouldResetCaptureField(DEFAULT_INPUT_ANCHOR + "line\n", isComposing = false))
-+        assertTrue(
-+            shouldResetCaptureField(
-+                DEFAULT_INPUT_ANCHOR + "x".repeat(DEFAULT_INPUT_MAX_LOCAL_CHARS),
-+                isComposing = false,
-+            ),
-+        )
-+        assertFalse(shouldResetCaptureField(DEFAULT_INPUT_ANCHOR + "short", isComposing = false))
++        assertNull(hidKeyStrokeFor('\u200B'))
 +    }
 +}
 diff --git a/app/src/test/java/dev/arnv/bluke/ui/DefaultKeyboardModelTest.kt b/app/src/test/java/dev/arnv/bluke/ui/DefaultKeyboardModelTest.kt
 new file mode 100644
-index 0000000..6dc5dbf
+index 0000000..0f6ab93
 --- /dev/null
 +++ b/app/src/test/java/dev/arnv/bluke/ui/DefaultKeyboardModelTest.kt
-@@ -0,0 +1,310 @@
+@@ -0,0 +1,370 @@
 +package dev.arnv.bluke.ui
 +
 +import org.junit.Assert.assertEquals
@@ -1689,7 +1763,11 @@ index 0000000..6dc5dbf
 +    @Test
 +    fun releaseAllCoversEveryModifierAndOnlyReleases() {
 +        val events = releaseAllModifierEvents()
-+        assertEquals(StickyModifier.entries.map { it.keyCode }, events.map { it.keyCode })
++        // The four on-screen modifiers, plus AltGr, which host layouts use for some symbols.
++        assertEquals(
++            StickyModifier.entries.map { it.keyCode } + KeyboardLayouts.MOD_RALT,
++            events.map { it.keyCode },
++        )
 +        assertTrue(events.none { it.isPress })
 +    }
 +
@@ -1787,12 +1865,68 @@ index 0000000..6dc5dbf
 +        )
 +        assertFalse(down.addedShift)
 +    }
++
++    // --- Host layouts -------------------------------------------------------------------------
++
++    @Test
++    fun usHostLayoutLeavesEveryCharacterKeyWhereItWas() {
++        val us = HostLayouts.byId("us")
++        DefaultKeyboardLayer.entries.forEach { layer ->
++            rows(layer).flatten().filter { it.kind == DefaultKeyKind.CHARACTER }.forEach { key ->
++                val adapted = key.forHostLayout(us)
++                assertEquals("'${key.char}' moved on US", key.keyCode, adapted.keyCode)
++                assertEquals("'${key.char}' shift changed on US", key.needsShift, adapted.needsShift)
++                assertFalse(adapted.needsAltGr)
++            }
++        }
++    }
++
++    @Test
++    fun frenchHostLayoutPressesThePositionThatTypesTheLegend() {
++        val fr = HostLayouts.byId("fr")
++        // On AZERTY the "a" legend is the Q position, and digits need Shift.
++        assertEquals(KeyboardLayouts.KEY_Q, keyById("char_a").forHostLayout(fr).keyCode)
++        assertFalse(keyById("char_a").forHostLayout(fr).needsShift)
++        val one = keyById("char_1", DefaultKeyboardLayer.SYMBOLS).forHostLayout(fr)
++        assertEquals(KeyboardLayouts.KEY_1, one.keyCode)
++        assertTrue(one.needsShift)
++    }
++
++    @Test
++    fun nonCharacterKeysIgnoreTheHostLayout() {
++        val fr = HostLayouts.byId("fr")
++        val esc = keyById("esc")
++        assertEquals(esc, esc.forHostLayout(fr))
++        val ctrl = keyById("mod_ctrl")
++        assertEquals(ctrl, ctrl.forHostLayout(fr))
++    }
++
++    @Test
++    fun altGrKeysHoldRightAltAroundTheKey() {
++        val key = DefaultKeyDef(
++            id = "char_x",
++            label = "x",
++            kind = DefaultKeyKind.CHARACTER,
++            keyCode = KeyboardLayouts.KEY_2,
++            needsAltGr = true,
++        )
++        val down = keyDown(key, StickyModifiers())
++        assertEquals(
++            listOf(press(KeyboardLayouts.MOD_RALT), press(KeyboardLayouts.KEY_2)),
++            down.events,
++        )
++        assertTrue(down.addedAltGr)
++        assertEquals(
++            listOf(release(KeyboardLayouts.KEY_2), release(KeyboardLayouts.MOD_RALT)),
++            keyUp(key, down.addedShift, down.addedAltGr),
++        )
++    }
 +}
 diff --git a/app/src/test/java/dev/arnv/bluke/ui/InputModeTest.kt b/app/src/test/java/dev/arnv/bluke/ui/InputModeTest.kt
-index 0b82dca..b07c563 100644
+index 6090401..2d4ad1f 100644
 --- a/app/src/test/java/dev/arnv/bluke/ui/InputModeTest.kt
 +++ b/app/src/test/java/dev/arnv/bluke/ui/InputModeTest.kt
-@@ -15,6 +15,31 @@ class InputModeTest {
+@@ -15,6 +15,53 @@ class InputModeTest {
          assertFalse(normalized.contains("keyboard_touchpad"))
      }
  
@@ -1816,9 +1950,31 @@ index 0b82dca..b07c563 100644
 +
 +    @Test
 +    fun defaultModeHasItsOwnIdAndName() {
-+        assertEquals(5, InputMode.DEFAULT.id)
++        assertEquals(6, InputMode.DEFAULT.id)
 +        assertEquals("Default", InputMode.DEFAULT.displayName)
-+        assertEquals(InputMode.DEFAULT, InputMode.fromId(5))
++        assertEquals(InputMode.DEFAULT, InputMode.fromId(6))
++        // Id 5 belongs to Phone Keyboard and must keep resolving to it.
++        assertEquals(InputMode.PHONE_KEYBOARD, InputMode.fromId(5))
++    }
++
++    @Test
++    fun untouchedPhoneKeyboardDefaultGainsDefaultMode() {
++        assertEquals(
++            defaultInputModeKeys,
++            normalizeInputModeKeys(
++                setOf("keyboard", "touchpad", "gamepad", "media_presentation", "phone_keyboard"),
++            ),
++        )
++    }
++
++    @Test
++    fun phoneKeyboardDefaultIsKeptOnceUpgraded() {
++        // After the one-time upgrade, this set means the user unticked Default.
++        val withoutDefault = setOf("keyboard", "touchpad", "gamepad", "media_presentation", "phone_keyboard")
++        assertEquals(
++            withoutDefault,
++            normalizeInputModeKeys(withoutDefault, upgradeLegacyDefaults = false),
++        )
 +    }
 +
      @Test
