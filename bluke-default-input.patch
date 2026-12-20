@@ -1,0 +1,696 @@
+diff --git a/app/src/main/java/dev/arnv/bluke/ui/DefaultInputText.kt b/app/src/main/java/dev/arnv/bluke/ui/DefaultInputText.kt
+new file mode 100644
+index 0000000..55a3094
+--- /dev/null
++++ b/app/src/main/java/dev/arnv/bluke/ui/DefaultInputText.kt
+@@ -0,0 +1,121 @@
++package dev.arnv.bluke.ui
++
++/**
++ * Text capture for the "Default" input mode.
++ *
++ * The phone's own keyboard (IME) only produces text, while a Bluetooth HID keyboard has to
++ * send key positions. These helpers turn the text edits coming out of the IME into HID key
++ * presses. They are kept free of Android and Compose types so they can be unit tested.
++ */
++
++/**
++ * Invisible character kept at the start of the hidden capture field. Without it the field
++ * would be empty at the start, and pressing backspace in an empty field produces no text
++ * change at all, so the host would never receive the backspace. Deleting the anchor is how
++ * a backspace on an empty field becomes visible to us.
++ */
++internal const val DEFAULT_INPUT_ANCHOR = "\u200B"
++
++/** Once the local copy of the typed text grows past this, the capture field is reset. */
++internal const val DEFAULT_INPUT_MAX_LOCAL_CHARS = 200
++
++internal data class HidKeyStroke(
++    val keyCode: Int,
++    val shift: Boolean = false,
++)
++
++/** What the host has to do to turn the previous text into the new text. */
++internal data class TextEdit(
++    val backspaces: Int,
++    val inserted: String,
++)
++
++/**
++ * US-layout HID key for a typed character, or null when a keyboard has no key for it
++ * (emoji, accented or non-Latin letters). Those are skipped rather than sent as the wrong key.
++ */
++internal fun hidKeyStrokeFor(c: Char): HidKeyStroke? = when (c) {
++    in 'a'..'z' -> HidKeyStroke(KeyboardLayouts.KEY_A + (c - 'a'))
++    in 'A'..'Z' -> HidKeyStroke(KeyboardLayouts.KEY_A + (c - 'A'), shift = true)
++    in '1'..'9' -> HidKeyStroke(KeyboardLayouts.KEY_1 + (c - '1'))
++    '0' -> HidKeyStroke(KeyboardLayouts.KEY_0)
++    ' ' -> HidKeyStroke(KeyboardLayouts.KEY_SPACE)
++    '\n' -> HidKeyStroke(KeyboardLayouts.KEY_ENTER)
++    '\t' -> HidKeyStroke(KeyboardLayouts.KEY_TAB)
++    '-' -> HidKeyStroke(KeyboardLayouts.KEY_MINUS)
++    '_' -> HidKeyStroke(KeyboardLayouts.KEY_MINUS, shift = true)
++    '=' -> HidKeyStroke(KeyboardLayouts.KEY_EQUAL)
++    '+' -> HidKeyStroke(KeyboardLayouts.KEY_EQUAL, shift = true)
++    '[' -> HidKeyStroke(KeyboardLayouts.KEY_LBRACKET)
++    '{' -> HidKeyStroke(KeyboardLayouts.KEY_LBRACKET, shift = true)
++    ']' -> HidKeyStroke(KeyboardLayouts.KEY_RBRACKET)
++    '}' -> HidKeyStroke(KeyboardLayouts.KEY_RBRACKET, shift = true)
++    '\\' -> HidKeyStroke(KeyboardLayouts.KEY_BACKSLASH)
++    '|' -> HidKeyStroke(KeyboardLayouts.KEY_BACKSLASH, shift = true)
++    ';' -> HidKeyStroke(KeyboardLayouts.KEY_SEMICOLON)
++    ':' -> HidKeyStroke(KeyboardLayouts.KEY_SEMICOLON, shift = true)
++    '\'' -> HidKeyStroke(KeyboardLayouts.KEY_APOSTROPHE)
++    '"' -> HidKeyStroke(KeyboardLayouts.KEY_APOSTROPHE, shift = true)
++    '`' -> HidKeyStroke(KeyboardLayouts.KEY_GRAVE)
++    '~' -> HidKeyStroke(KeyboardLayouts.KEY_GRAVE, shift = true)
++    ',' -> HidKeyStroke(KeyboardLayouts.KEY_COMMA)
++    '<' -> HidKeyStroke(KeyboardLayouts.KEY_COMMA, shift = true)
++    '.' -> HidKeyStroke(KeyboardLayouts.KEY_PERIOD)
++    '>' -> HidKeyStroke(KeyboardLayouts.KEY_PERIOD, shift = true)
++    '/' -> HidKeyStroke(KeyboardLayouts.KEY_SLASH)
++    '?' -> HidKeyStroke(KeyboardLayouts.KEY_SLASH, shift = true)
++    '!' -> HidKeyStroke(KeyboardLayouts.KEY_1, shift = true)
++    '@' -> HidKeyStroke(KeyboardLayouts.KEY_2, shift = true)
++    '#' -> HidKeyStroke(KeyboardLayouts.KEY_3, shift = true)
++    '$' -> HidKeyStroke(KeyboardLayouts.KEY_4, shift = true)
++    '%' -> HidKeyStroke(KeyboardLayouts.KEY_5, shift = true)
++    '^' -> HidKeyStroke(KeyboardLayouts.KEY_6, shift = true)
++    '&' -> HidKeyStroke(KeyboardLayouts.KEY_7, shift = true)
++    '*' -> HidKeyStroke(KeyboardLayouts.KEY_8, shift = true)
++    '(' -> HidKeyStroke(KeyboardLayouts.KEY_9, shift = true)
++    ')' -> HidKeyStroke(KeyboardLayouts.KEY_0, shift = true)
++    else -> null
++}
++
++/**
++ * Compares the text the host already has ([old]) with what the keyboard now holds ([new]).
++ * The caret is always kept at the end of the field, so every change is "backspace back to the
++ * first difference, then type the rest". That also covers autocorrect and tapped suggestions,
++ * which replace a word rather than append to it.
++ *
++ * Only characters that were actually sent to the host count as backspaces, so deleting an
++ * emoji we skipped never erases a real character on the host.
++ */
++internal fun diffTextEdit(old: String, new: String): TextEdit {
++    val limit = minOf(old.length, new.length)
++    var common = 0
++    while (common < limit && old[common] == new[common]) common++
++    val backspaces = old.substring(common).count { it == DEFAULT_INPUT_ANCHOR[0] || hidKeyStrokeFor(it) != null }
++    return TextEdit(backspaces = backspaces, inserted = new.substring(common))
++}
++
++/** Replays [this] edit as HID key presses through [sendKey] (keyCode, isPress). */
++internal fun TextEdit.replay(sendKey: (keyCode: Int, isPress: Boolean) -> Unit) {
++    repeat(backspaces) {
++        sendKey(KeyboardLayouts.KEY_BACKSPACE, true)
++        sendKey(KeyboardLayouts.KEY_BACKSPACE, false)
++    }
++    inserted.forEach { c ->
++        val stroke = hidKeyStrokeFor(c) ?: return@forEach
++        if (stroke.shift) sendKey(KeyboardLayouts.MOD_LSHIFT, true)
++        sendKey(stroke.keyCode, true)
++        sendKey(stroke.keyCode, false)
++        if (stroke.shift) sendKey(KeyboardLayouts.MOD_LSHIFT, false)
++    }
++}
++
++/**
++ * Whether the capture field should be wiped back to just the anchor. Never while the IME is
++ * composing a word, because replacing the text under it would drop what is being typed.
++ */
++internal fun shouldResetCaptureField(text: String, isComposing: Boolean): Boolean {
++    if (isComposing) return false
++    return !text.startsWith(DEFAULT_INPUT_ANCHOR) ||
++        text.contains('\n') ||
++        text.length > DEFAULT_INPUT_MAX_LOCAL_CHARS
++}
+diff --git a/app/src/main/java/dev/arnv/bluke/ui/DefaultInputView.kt b/app/src/main/java/dev/arnv/bluke/ui/DefaultInputView.kt
+new file mode 100644
+index 0000000..2c155cb
+--- /dev/null
++++ b/app/src/main/java/dev/arnv/bluke/ui/DefaultInputView.kt
+@@ -0,0 +1,280 @@
++package dev.arnv.bluke.ui
++
++import android.content.Context
++import android.content.SharedPreferences
++import android.os.VibrationEffect
++import android.os.Vibrator
++import androidx.compose.foundation.ExperimentalFoundationApi
++import androidx.compose.foundation.background
++import androidx.compose.foundation.border
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.ExperimentalLayoutApi
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.WindowInsets
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.imePadding
++import androidx.compose.foundation.layout.isImeVisible
++import androidx.compose.foundation.layout.navigationBarsPadding
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.layout.statusBarsPadding
++import androidx.compose.foundation.shape.CircleShape
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.foundation.text.BasicTextField
++import androidx.compose.foundation.text.KeyboardOptions
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.filled.Keyboard
++import androidx.compose.material.icons.filled.PlayArrow
++import androidx.compose.material.icons.filled.SkipNext
++import androidx.compose.material.icons.filled.SkipPrevious
++import androidx.compose.material3.Icon
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.DisposableEffect
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.alpha
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.draw.shadow
++import androidx.compose.ui.focus.FocusRequester
++import androidx.compose.ui.focus.focusRequester
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.SolidColor
++import androidx.compose.ui.graphics.vector.ImageVector
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.platform.LocalSoftwareKeyboardController
++import androidx.compose.ui.platform.testTag
++import androidx.compose.ui.text.TextRange
++import androidx.compose.ui.text.input.ImeAction
++import androidx.compose.ui.text.input.KeyboardCapitalization
++import androidx.compose.ui.text.input.KeyboardType
++import androidx.compose.ui.text.input.TextFieldValue
++import androidx.compose.ui.unit.dp
++import dev.arnv.bluke.bluetooth.BluetoothKeyboardManager
++import dev.arnv.bluke.bluetooth.ConsumerControl
++
++private val DefaultScreenColor = Color(0xFF141218)
++private val DefaultMediaKeyColor = Color(0xFF333333)
++private val DefaultMediaKeyContentColor = Color(0xFFF4F4F6)
++
++private fun anchoredCaptureField() =
++    TextFieldValue(DEFAULT_INPUT_ANCHOR, TextRange(DEFAULT_INPUT_ANCHOR.length))
++
++/**
++ * "Default" input mode, portrait only, three stacked sections of different sizes:
++ *
++ *  1. a slim multimedia row (previous track, play/pause, next track),
++ *  2. a large trackpad that takes all the space the other two leave over,
++ *  3. the phone's own system keyboard, whatever IME the phone is set to use.
++ *
++ * The system keyboard can only type into a text field, so a hidden one captures what it
++ * produces and [diffTextEdit] / [replay] turn that into Bluetooth HID key presses.
++ */
++@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
++@Composable
++fun DefaultInputView(
++    btManager: BluetoothKeyboardManager,
++    sharedPrefs: SharedPreferences,
++) {
++    val context = LocalContext.current
++    val keyboardController = LocalSoftwareKeyboardController.current
++    val focusRequester = remember { FocusRequester() }
++    val isKeyboardVisible = WindowInsets.isImeVisible
++
++    // Same preferences the standalone Touchpad mode uses, so tuning it there applies here too.
++    val isVibrationEnabled = remember { sharedPrefs.getBoolean("touchpad_vibration_enabled", true) }
++    val sensitivity = remember { sharedPrefs.getFloat("touchpad_sensitivity", 1.5f) }
++    val scrollSensitivity = remember { sharedPrefs.getFloat("touchpad_scroll_sensitivity", 1.0f) }
++
++    @Suppress("DEPRECATION")
++    val triggerVibration: (Long) -> Unit = { milliseconds ->
++        if (isVibrationEnabled) {
++            try {
++                val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
++                vibrator?.vibrate(VibrationEffect.createOneShot(milliseconds, VibrationEffect.DEFAULT_AMPLITUDE))
++            } catch (_: Exception) {
++                // Haptics are optional; a vibrator error must never break input.
++            }
++        }
++    }
++
++    var captureField by remember { mutableStateOf(anchoredCaptureField()) }
++    // The text the host is known to have, as far as this screen has typed it.
++    var sentText by remember { mutableStateOf(DEFAULT_INPUT_ANCHOR) }
++
++    fun showKeyboard() {
++        runCatching { focusRequester.requestFocus() }
++        keyboardController?.show()
++    }
++
++    // Open straight into the typing layout, as if the keyboard were part of the screen.
++    LaunchedEffect(Unit) { showKeyboard() }
++
++    // Leaving the screen mid-press must never leave a key or media button held on the host.
++    DisposableEffect(btManager) {
++        onDispose {
++            btManager.sendConsumerControl(null)
++            btManager.sendKey(KeyboardLayouts.MOD_LSHIFT, false)
++        }
++    }
++
++    Column(
++        modifier = Modifier
++            .fillMaxSize()
++            .background(DefaultScreenColor)
++            .statusBarsPadding()
++            .navigationBarsPadding()
++            .imePadding() // Shrinks the layout above the system keyboard instead of hiding behind it.
++            .testTag("default_input_root"),
++    ) {
++        // 1. Multimedia row: slim and fixed height.
++        Row(
++            modifier = Modifier
++                .fillMaxWidth()
++                .height(64.dp)
++                .padding(horizontal = 12.dp, vertical = 8.dp)
++                .testTag("default_media_row"),
++            horizontalArrangement = Arrangement.spacedBy(8.dp),
++        ) {
++            DefaultMediaKey(
++                label = "Previous track",
++                icon = Icons.Default.SkipPrevious,
++                control = ConsumerControl.PREVIOUS_TRACK,
++                btManager = btManager,
++                triggerVibration = triggerVibration,
++                modifier = Modifier.weight(1f),
++            )
++            DefaultMediaKey(
++                label = "Play or pause",
++                icon = Icons.Default.PlayArrow,
++                control = ConsumerControl.PLAY_PAUSE,
++                btManager = btManager,
++                triggerVibration = triggerVibration,
++                modifier = Modifier.weight(1f),
++            )
++            DefaultMediaKey(
++                label = "Next track",
++                icon = Icons.Default.SkipNext,
++                control = ConsumerControl.NEXT_TRACK,
++                btManager = btManager,
++                triggerVibration = triggerVibration,
++                modifier = Modifier.weight(1f),
++            )
++        }
++
++        // 2. Trackpad: takes everything the media row and the keyboard leave.
++        Box(
++            modifier = Modifier
++                .weight(1f)
++                .fillMaxWidth()
++                .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
++                .shadow(
++                    elevation = 4.dp,
++                    shape = RoundedCornerShape(10.dp),
++                    spotColor = Color.Black.copy(alpha = 0.5f),
++                    ambientColor = Color.Black,
++                )
++                .clip(RoundedCornerShape(10.dp))
++                .background(Color(0xFF1E1E1E))
++                .border(1.5.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(10.dp))
++                .testTag("default_touch_surface"),
++        ) {
++            TouchGestureLayer(
++                btManager = btManager,
++                sensitivity = sensitivity,
++                scrollSensitivity = scrollSensitivity,
++                buttonMode = TrackpadButtonMode.CLICKPAD,
++                triggerVibration = triggerVibration,
++                showNumpadLed = false,
++            )
++
++            // Back press (or the phone) can hide the keyboard; this brings it back.
++            if (!isKeyboardVisible) {
++                Box(
++                    modifier = Modifier
++                        .align(Alignment.BottomEnd)
++                        .padding(12.dp)
++                        .size(48.dp)
++                        .clip(CircleShape)
++                        .background(Color.White.copy(alpha = 0.15f))
++                        .clickable(onClickLabel = "Show keyboard") { showKeyboard() }
++                        .testTag("default_show_keyboard"),
++                    contentAlignment = Alignment.Center,
++                ) {
++                    Icon(
++                        imageVector = Icons.Default.Keyboard,
++                        contentDescription = "Show keyboard",
++                        tint = Color.White,
++                        modifier = Modifier.size(24.dp),
++                    )
++                }
++            }
++        }
++
++        // 3. The system keyboard sits below this Column's bottom edge (see imePadding above).
++        //    This invisible field is what the keyboard types into.
++        BasicTextField(
++            value = captureField,
++            onValueChange = { incoming ->
++                diffTextEdit(sentText, incoming.text).replay(btManager::sendKey)
++
++                // Keep the caret at the end so the next edit lands where the host's cursor is.
++                var next = incoming.copy(selection = TextRange(incoming.text.length))
++                if (shouldResetCaptureField(next.text, isComposing = next.composition != null)) {
++                    next = anchoredCaptureField()
++                }
++                captureField = next
++                sentText = next.text
++            },
++            modifier = Modifier
++                .size(1.dp)
++                .alpha(0f)
++                .focusRequester(focusRequester)
++                .testTag("default_capture_field"),
++            textStyle = androidx.compose.ui.text.TextStyle(color = Color.Transparent),
++            cursorBrush = SolidColor(Color.Transparent),
++            keyboardOptions = KeyboardOptions(
++                capitalization = KeyboardCapitalization.None,
++                // Corrections would show up on the host as typed-then-erased text.
++                autoCorrectEnabled = false,
++                keyboardType = KeyboardType.Text,
++                imeAction = ImeAction.Default,
++            ),
++        )
++    }
++}
++
++@Composable
++private fun DefaultMediaKey(
++    label: String,
++    icon: ImageVector,
++    control: ConsumerControl,
++    btManager: BluetoothKeyboardManager,
++    triggerVibration: (Long) -> Unit,
++    modifier: Modifier,
++) {
++    RemoteHoldButton(
++        label = label,
++        icon = icon,
++        modifier = modifier,
++        fillHeight = true,
++        showLabel = false,
++        cornerRadius = 12.dp,
++        showBorder = false,
++        containerColor = DefaultMediaKeyColor,
++        contentColor = DefaultMediaKeyContentColor,
++        onPressFeedback = { triggerVibration(15) },
++        onPressedChange = { pressed ->
++            btManager.sendConsumerControl(if (pressed) control else null)
++        },
++    )
++}
+diff --git a/app/src/main/java/dev/arnv/bluke/ui/HomeScreen.kt b/app/src/main/java/dev/arnv/bluke/ui/HomeScreen.kt
+index 6d09d21..5a4a6ca 100644
+--- a/app/src/main/java/dev/arnv/bluke/ui/HomeScreen.kt
++++ b/app/src/main/java/dev/arnv/bluke/ui/HomeScreen.kt
+@@ -427,11 +427,14 @@ fun HomeScreen(
+         }
+     }
+ 
+-    // Toggle orientation and full-screen layout helper automatically
+-    LaunchedEffect(isKeyboardActive) {
++    // Toggle orientation and full-screen layout helper automatically.
++    // The Default mode is the exception: it stays in portrait with the system bars visible,
++    // because it shares the screen with the phone's own keyboard.
++    LaunchedEffect(isKeyboardActive, launchMode) {
+         val activity = context as? Activity ?: return@LaunchedEffect
+         val window = activity.window ?: return@LaunchedEffect
+-        if (isKeyboardActive) {
++        val immersiveLandscape = isKeyboardActive && launchMode != InputMode.DEFAULT.id
++        if (immersiveLandscape) {
+             try {
+                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+             } catch (e: Exception) {
+@@ -621,7 +624,7 @@ fun HomeScreen(
+             }
+ 
+             when (launchMode) {
+-                1, 2, 4 -> {
++                1, 2, 4, 5 -> {
+                     val darkScheme = darkColorScheme(
+                         primary = MaterialTheme.colorScheme.primary,
+                         background = Color(0xFF141218),
+@@ -669,6 +672,12 @@ fun HomeScreen(
+                                     isConnected = isConnected,
+                                 )
+                             }
++                            5 -> {
++                                DefaultInputView(
++                                    btManager = btManager,
++                                    sharedPrefs = sharedPrefs,
++                                )
++                            }
+                         }
+                     }
+                 }
+@@ -1278,6 +1287,7 @@ fun HomeScreen(
+                                     1 -> Icons.Default.Mouse
+                                     2 -> Icons.Default.SportsEsports
+                                     4 -> Icons.Filled.SmartDisplay
++                                    5 -> Icons.Default.ViewAgenda
+                                     else -> Icons.Default.Keyboard
+                                 }
+                                 Icon(
+@@ -1310,6 +1320,7 @@ fun HomeScreen(
+                                     1 -> "Launch Touchpad"
+                                     2 -> "Launch Gamepad"
+                                     4 -> "Launch Multimedia"
++                                    5 -> "Launch Default"
+                                     else -> "Launch Keyboard"
+                                 }
+                                 Icon(
+diff --git a/app/src/main/java/dev/arnv/bluke/ui/InputMode.kt b/app/src/main/java/dev/arnv/bluke/ui/InputMode.kt
+index e196e8f..f4a0347 100644
+--- a/app/src/main/java/dev/arnv/bluke/ui/InputMode.kt
++++ b/app/src/main/java/dev/arnv/bluke/ui/InputMode.kt
+@@ -14,6 +14,8 @@ enum class InputMode(
+     TOUCHPAD(1, "touchpad", "Touchpad"),
+     GAMEPAD(2, "gamepad", "Gamepad"),
+     MEDIA_PRESENTATION(4, "media_presentation", "Multimedia"),
++    // Portrait screen: multimedia row, large trackpad, then the phone's own keyboard.
++    DEFAULT(5, "default", "Default"),
+     ;
+ 
+     companion object {
+@@ -22,13 +24,17 @@ enum class InputMode(
+ }
+ 
+ private val legacyDefaultModeKeys = setOf("keyboard", "touchpad", "gamepad")
++// What "all modes" meant before the Default mode existed.
++private val previousDefaultModeKeys = setOf("keyboard", "touchpad", "gamepad", "media_presentation")
+ private const val REMOVED_MOUSE_MODE_KEY = "mouse"
+ private const val REMOVED_KEYBOARD_TOUCHPAD_MODE_KEY = "keyboard_touchpad"
+ val defaultInputModeKeys: Set<String> = InputMode.entries.mapTo(linkedSetOf()) { it.preferenceKey }
+ 
+ fun normalizeInputModeKeys(savedKeys: Set<String>?): Set<String> {
+     val normalized = when {
+-        savedKeys == null || savedKeys == legacyDefaultModeKeys -> defaultInputModeKeys
++        savedKeys == null ||
++            savedKeys == legacyDefaultModeKeys ||
++            savedKeys == previousDefaultModeKeys -> defaultInputModeKeys
+         else -> savedKeys.mapNotNullTo(linkedSetOf()) { key ->
+             when (key) {
+                 REMOVED_MOUSE_MODE_KEY -> InputMode.MEDIA_PRESENTATION.preferenceKey
+diff --git a/app/src/test/java/dev/arnv/bluke/ui/DefaultInputTextTest.kt b/app/src/test/java/dev/arnv/bluke/ui/DefaultInputTextTest.kt
+new file mode 100644
+index 0000000..60db0d1
+--- /dev/null
++++ b/app/src/test/java/dev/arnv/bluke/ui/DefaultInputTextTest.kt
+@@ -0,0 +1,149 @@
++package dev.arnv.bluke.ui
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class DefaultInputTextTest {
++    private fun TextEdit.keys(): List<Pair<Int, Boolean>> {
++        val events = mutableListOf<Pair<Int, Boolean>>()
++        replay { keyCode, isPress -> events += keyCode to isPress }
++        return events
++    }
++
++    private fun tap(keyCode: Int) = listOf(keyCode to true, keyCode to false)
++
++    private fun shiftedTap(keyCode: Int) =
++        listOf(KeyboardLayouts.MOD_LSHIFT to true) + tap(keyCode) + listOf(KeyboardLayouts.MOD_LSHIFT to false)
++
++    @Test
++    fun lettersAndDigitsMapToUsKeys() {
++        assertEquals(HidKeyStroke(KeyboardLayouts.KEY_A), hidKeyStrokeFor('a'))
++        assertEquals(HidKeyStroke(KeyboardLayouts.KEY_Z), hidKeyStrokeFor('z'))
++        assertEquals(HidKeyStroke(KeyboardLayouts.KEY_A, shift = true), hidKeyStrokeFor('A'))
++        assertEquals(HidKeyStroke(KeyboardLayouts.KEY_1), hidKeyStrokeFor('1'))
++        assertEquals(HidKeyStroke(KeyboardLayouts.KEY_9), hidKeyStrokeFor('9'))
++        assertEquals(HidKeyStroke(KeyboardLayouts.KEY_0), hidKeyStrokeFor('0'))
++    }
++
++    @Test
++    fun whitespaceMapsToSpaceEnterAndTab() {
++        assertEquals(HidKeyStroke(KeyboardLayouts.KEY_SPACE), hidKeyStrokeFor(' '))
++        assertEquals(HidKeyStroke(KeyboardLayouts.KEY_ENTER), hidKeyStrokeFor('\n'))
++        assertEquals(HidKeyStroke(KeyboardLayouts.KEY_TAB), hidKeyStrokeFor('\t'))
++    }
++
++    @Test
++    fun shiftedSymbolsUseTheirBaseKey() {
++        assertEquals(HidKeyStroke(KeyboardLayouts.KEY_1, shift = true), hidKeyStrokeFor('!'))
++        assertEquals(HidKeyStroke(KeyboardLayouts.KEY_2, shift = true), hidKeyStrokeFor('@'))
++        assertEquals(HidKeyStroke(KeyboardLayouts.KEY_0, shift = true), hidKeyStrokeFor(')'))
++        assertEquals(HidKeyStroke(KeyboardLayouts.KEY_MINUS, shift = true), hidKeyStrokeFor('_'))
++        assertEquals(HidKeyStroke(KeyboardLayouts.KEY_SLASH, shift = true), hidKeyStrokeFor('?'))
++        assertEquals(HidKeyStroke(KeyboardLayouts.KEY_APOSTROPHE, shift = true), hidKeyStrokeFor('"'))
++        assertEquals(HidKeyStroke(KeyboardLayouts.KEY_BACKSLASH, shift = true), hidKeyStrokeFor('|'))
++    }
++
++    @Test
++    fun unshiftedPunctuationHasNoShift() {
++        listOf('-', '=', '[', ']', '\\', ';', '\'', '`', ',', '.', '/').forEach { c ->
++            val stroke = hidKeyStrokeFor(c)
++            assertTrue("missing key for '$c'", stroke != null)
++            assertFalse("'$c' should not need shift", stroke!!.shift)
++        }
++    }
++
++    @Test
++    fun everyPrintableAsciiCharacterHasAKey() {
++        for (code in 0x20..0x7E) {
++            assertTrue("no key for '${code.toChar()}'", hidKeyStrokeFor(code.toChar()) != null)
++        }
++    }
++
++    @Test
++    fun charactersWithoutAKeyAreSkipped() {
++        assertNull(hidKeyStrokeFor('é'))
++        assertNull(hidKeyStrokeFor('ह'))
++        assertNull(hidKeyStrokeFor("😀"[0]))
++        assertNull(hidKeyStrokeFor(DEFAULT_INPUT_ANCHOR[0]))
++    }
++
++    @Test
++    fun appendingTextTypesOnlyTheNewCharacters() {
++        val edit = diffTextEdit(DEFAULT_INPUT_ANCHOR + "he", DEFAULT_INPUT_ANCHOR + "hey")
++        assertEquals(TextEdit(backspaces = 0, inserted = "y"), edit)
++        assertEquals(tap(KeyboardLayouts.KEY_Y), edit.keys())
++    }
++
++    @Test
++    fun uppercaseWrapsTheKeyInShift() {
++        val edit = diffTextEdit(DEFAULT_INPUT_ANCHOR, DEFAULT_INPUT_ANCHOR + "H")
++        assertEquals(shiftedTap(KeyboardLayouts.KEY_H), edit.keys())
++    }
++
++    @Test
++    fun deletingTypedTextSendsBackspaces() {
++        val edit = diffTextEdit(DEFAULT_INPUT_ANCHOR + "abc", DEFAULT_INPUT_ANCHOR + "a")
++        assertEquals(TextEdit(backspaces = 2, inserted = ""), edit)
++        assertEquals(tap(KeyboardLayouts.KEY_BACKSPACE) + tap(KeyboardLayouts.KEY_BACKSPACE), edit.keys())
++    }
++
++    @Test
++    fun backspaceOnAnEmptyFieldReachesTheHostThroughTheAnchor() {
++        val edit = diffTextEdit(DEFAULT_INPUT_ANCHOR, "")
++        assertEquals(TextEdit(backspaces = 1, inserted = ""), edit)
++    }
++
++    @Test
++    fun replacingAWordBacksUpToTheFirstDifference() {
++        // Tapping a suggestion turns "teh" into "the ": back up over "eh", then type "he ".
++        val edit = diffTextEdit(DEFAULT_INPUT_ANCHOR + "teh", DEFAULT_INPUT_ANCHOR + "the ")
++        assertEquals(TextEdit(backspaces = 2, inserted = "he "), edit)
++    }
++
++    @Test
++    fun deletingACharacterWeSkippedDoesNotEraseHostText() {
++        val edit = diffTextEdit(DEFAULT_INPUT_ANCHOR + "a😀", DEFAULT_INPUT_ANCHOR + "a")
++        assertEquals(0, edit.backspaces)
++    }
++
++    @Test
++    fun skippedCharactersAreNotTyped() {
++        val edit = diffTextEdit(DEFAULT_INPUT_ANCHOR, DEFAULT_INPUT_ANCHOR + "aéb")
++        assertEquals(tap(KeyboardLayouts.KEY_A) + tap(KeyboardLayouts.KEY_B), edit.keys())
++    }
++
++    @Test
++    fun unchangedTextSendsNothing() {
++        val edit = diffTextEdit(DEFAULT_INPUT_ANCHOR + "abc", DEFAULT_INPUT_ANCHOR + "abc")
++        assertEquals(TextEdit(0, ""), edit)
++        assertTrue(edit.keys().isEmpty())
++    }
++
++    @Test
++    fun enterIsTypedAsEnter() {
++        val edit = diffTextEdit(DEFAULT_INPUT_ANCHOR + "hi", DEFAULT_INPUT_ANCHOR + "hi\n")
++        assertEquals(tap(KeyboardLayouts.KEY_ENTER), edit.keys())
++    }
++
++    @Test
++    fun captureFieldIsNeverResetWhileComposing() {
++        assertFalse(shouldResetCaptureField("no anchor", isComposing = true))
++        assertFalse(shouldResetCaptureField(DEFAULT_INPUT_ANCHOR + "x".repeat(500), isComposing = true))
++    }
++
++    @Test
++    fun captureFieldResetsWhenAnchorIsGoneOrTextIsLongOrHasNewline() {
++        assertTrue(shouldResetCaptureField("", isComposing = false))
++        assertTrue(shouldResetCaptureField(DEFAULT_INPUT_ANCHOR + "line\n", isComposing = false))
++        assertTrue(
++            shouldResetCaptureField(
++                DEFAULT_INPUT_ANCHOR + "x".repeat(DEFAULT_INPUT_MAX_LOCAL_CHARS),
++                isComposing = false,
++            ),
++        )
++        assertFalse(shouldResetCaptureField(DEFAULT_INPUT_ANCHOR + "short", isComposing = false))
++    }
++}
+diff --git a/app/src/test/java/dev/arnv/bluke/ui/InputModeTest.kt b/app/src/test/java/dev/arnv/bluke/ui/InputModeTest.kt
+index 0b82dca..b07c563 100644
+--- a/app/src/test/java/dev/arnv/bluke/ui/InputModeTest.kt
++++ b/app/src/test/java/dev/arnv/bluke/ui/InputModeTest.kt
+@@ -15,6 +15,31 @@ class InputModeTest {
+         assertFalse(normalized.contains("keyboard_touchpad"))
+     }
+ 
++    @Test
++    fun previousAllModesDefaultGainsDefaultMode() {
++        val normalized = normalizeInputModeKeys(
++            setOf("keyboard", "touchpad", "gamepad", "media_presentation"),
++        )
++
++        assertEquals(defaultInputModeKeys, normalized)
++        assertTrue(normalized.contains(InputMode.DEFAULT.preferenceKey))
++    }
++
++    @Test
++    fun deliberateSubsetDoesNotGainDefaultMode() {
++        assertEquals(
++            setOf("keyboard", "media_presentation"),
++            normalizeInputModeKeys(setOf("keyboard", "media_presentation")),
++        )
++    }
++
++    @Test
++    fun defaultModeHasItsOwnIdAndName() {
++        assertEquals(5, InputMode.DEFAULT.id)
++        assertEquals("Default", InputMode.DEFAULT.displayName)
++        assertEquals(InputMode.DEFAULT, InputMode.fromId(5))
++    }
++
+     @Test
+     fun deliberateSubsetIsPreserved() {
+         assertEquals(
