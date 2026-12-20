@@ -93,10 +93,10 @@ index 0000000..c36eea3
 +}
 diff --git a/app/src/main/java/dev/arnv/bluke/ui/DefaultInputView.kt b/app/src/main/java/dev/arnv/bluke/ui/DefaultInputView.kt
 new file mode 100644
-index 0000000..eefa068
+index 0000000..88f3748
 --- /dev/null
 +++ b/app/src/main/java/dev/arnv/bluke/ui/DefaultInputView.kt
-@@ -0,0 +1,431 @@
+@@ -0,0 +1,574 @@
 +package dev.arnv.bluke.ui
 +
 +import android.content.ClipboardManager
@@ -127,19 +127,26 @@ index 0000000..eefa068
 +import androidx.compose.foundation.shape.CircleShape
 +import androidx.compose.foundation.shape.RoundedCornerShape
 +import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.automirrored.filled.VolumeOff
++import androidx.compose.material.icons.filled.DesktopWindows
++import androidx.compose.material.icons.filled.FilterNone
 +import androidx.compose.material.icons.filled.Keyboard
++import androidx.compose.material.icons.filled.Lock
 +import androidx.compose.material.icons.filled.PlayArrow
 +import androidx.compose.material.icons.filled.SkipNext
 +import androidx.compose.material.icons.filled.SkipPrevious
++import androidx.compose.material.icons.filled.Speed
 +import androidx.compose.material3.Icon
 +import androidx.compose.material3.Text
 +import androidx.compose.runtime.Composable
 +import androidx.compose.runtime.DisposableEffect
 +import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.mutableFloatStateOf
 +import androidx.compose.runtime.mutableIntStateOf
 +import androidx.compose.runtime.getValue
 +import androidx.compose.runtime.mutableStateOf
 +import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberUpdatedState
 +import androidx.compose.runtime.setValue
 +import androidx.compose.ui.Alignment
 +import androidx.compose.ui.Modifier
@@ -153,6 +160,7 @@ index 0000000..eefa068
 +import androidx.compose.ui.unit.dp
 +import androidx.compose.ui.unit.sp
 +import androidx.compose.ui.viewinterop.AndroidView
++import androidx.core.content.edit
 +import androidx.lifecycle.Lifecycle
 +import androidx.lifecycle.LifecycleEventObserver
 +import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -166,13 +174,17 @@ index 0000000..eefa068
 +private val DefaultMediaKeyColor = Color(0xFF333333)
 +private val DefaultMediaKeyContentColor = Color(0xFFF4F4F6)
 +
++/** Height of one row of buttons above the trackpad. */
++private val DefaultKeyRowHeight = 44.dp
++
 +/** True when the person last chose the phone's own keyboard over the built-in PC keyboard. */
 +private const val PREF_USE_PHONE_KEYBOARD = "default_input_use_phone_keyboard"
 +
 +/**
 + * "Default" input mode, portrait only, three stacked sections of different sizes:
 + *
-+ *  1. a slim multimedia row (previous track, play/pause, next track),
++ *  1. two slim rows of buttons: previous track, play/pause, next track and the pointer speed on
++ *     top; lock PC, Alt+Tab, show desktop and mute below,
 + *  2. a large trackpad that takes all the space the other two leave over,
 + *  3. a keyboard, collapsible: by default the built-in PC-style keyboard (function keys,
 + *     arrows, navigation keys, a numbers and symbols layer), or the phone's own system keyboard
@@ -201,7 +213,7 @@ index 0000000..eefa068
 +
 +    // Same preferences the standalone Touchpad mode uses, so tuning it there applies here too.
 +    val isVibrationEnabled = remember { sharedPrefs.getBoolean("touchpad_vibration_enabled", true) }
-+    val sensitivity = remember { sharedPrefs.getFloat("touchpad_sensitivity", 1.5f) }
++    var sensitivity by remember { mutableFloatStateOf(sharedPrefs.getFloat("touchpad_sensitivity", 1.5f)) }
 +    val scrollSensitivity = remember { sharedPrefs.getFloat("touchpad_scroll_sensitivity", 1.0f) }
 +
 +    @Suppress("DEPRECATION")
@@ -214,6 +226,11 @@ index 0000000..eefa068
 +                // Haptics are optional; a vibrator error must never break input.
 +            }
 +        }
++    }
++
++    fun cycleSensitivity() {
++        sensitivity = nextTouchpadSpeed(sensitivity)
++        sharedPrefs.edit { putFloat("touchpad_sensitivity", sensitivity) }
 +    }
 +
 +    var usePhoneKeyboard by remember { mutableStateOf(sharedPrefs.getBoolean(PREF_USE_PHONE_KEYBOARD, false)) }
@@ -229,6 +246,20 @@ index 0000000..eefa068
 +            btManager.sendKey(code, press)
 +            delay(4)
 +        }
++    }
++    // One-tap shortcuts (Win+L, Alt+Tab ...) go through their own queue so two quick taps on the
++    // same button play one after the other instead of mixing their key presses together.
++    val shortcutQueue = remember { Channel<List<DefaultHidEvent>>(Channel.UNLIMITED) }
++    LaunchedEffect(shortcutQueue) {
++        for (events in shortcutQueue) {
++            for (event in events) {
++                btManager.sendKey(event.keyCode, event.isPress)
++                delay(SHORTCUT_STEP_MILLIS)
++            }
++        }
++    }
++    fun sendShortcut(events: List<DefaultHidEvent>) {
++        shortcutQueue.trySend(events)
 +    }
 +    val latch = remember { ModifierLatch() }
 +    // The latch is plain state mutated outside composition; bumping this redraws the key bar.
@@ -289,6 +320,10 @@ index 0000000..eefa068
 +
 +    fun switchKeyboard() {
 +        val next = !usePhoneKeyboard
++        // Ask the phone keyboard to close now, while the input view is still on screen. Once the
++        // screen has switched to the PC keyboard a hide request no longer reaches it, and the
++        // phone keyboard would stay up underneath the PC keyboard.
++        if (!next) inputView.hideKeyboard()
 +        usePhoneKeyboard = next
 +        builtInVisible = true
 +        sharedPrefs.edit().putBoolean(PREF_USE_PHONE_KEYBOARD, next).apply()
@@ -297,12 +332,16 @@ index 0000000..eefa068
 +    // Open straight into the typing layout, as if the keyboard were part of the screen, and make
 +    // sure only one of the two keyboards is ever up. The short delay lets the view attach first;
 +    // some keyboards ignore an earlier request.
++    val imeStillVisible by rememberUpdatedState(isImeVisible)
 +    LaunchedEffect(usePhoneKeyboard, inputView) {
 +        if (usePhoneKeyboard) {
 +            delay(150)
 +            inputView.showKeyboard()
 +        } else {
 +            inputView.hideKeyboard()
++            // A keyboard that was still opening can ignore the first request; ask once more.
++            delay(250)
++            if (imeStillVisible) inputView.hideKeyboard()
 +        }
 +    }
 +
@@ -310,6 +349,7 @@ index 0000000..eefa068
 +    DisposableEffect(btManager) {
 +        onDispose {
 +            strokeQueue.close()
++            shortcutQueue.close()
 +            latch.clear()
 +            btManager.sendConsumerControl(null)
 +            btManager.releaseAllInputs()
@@ -358,42 +398,106 @@ index 0000000..eefa068
 +            .imePadding() // Shrinks the layout above the phone keyboard instead of hiding behind it.
 +            .testTag("default_input_root"),
 +    ) {
-+        // 1. Multimedia row: slim and fixed height.
-+        Row(
++        // 1. Two rows of buttons: slim and fixed height, four equal buttons each.
++        Column(
 +            modifier = Modifier
 +                .fillMaxWidth()
-+                .height(64.dp)
-+                .padding(horizontal = 12.dp, vertical = 8.dp)
-+                .testTag("default_media_row"),
-+            horizontalArrangement = Arrangement.spacedBy(8.dp),
++                .padding(horizontal = 12.dp, vertical = 6.dp),
++            verticalArrangement = Arrangement.spacedBy(6.dp),
 +        ) {
-+            DefaultMediaKey(
-+                label = "Previous track",
-+                icon = Icons.Default.SkipPrevious,
-+                control = ConsumerControl.PREVIOUS_TRACK,
-+                btManager = btManager,
-+                triggerVibration = triggerVibration,
-+                modifier = Modifier.weight(1f),
-+            )
-+            DefaultMediaKey(
-+                label = "Play or pause",
-+                icon = Icons.Default.PlayArrow,
-+                control = ConsumerControl.PLAY_PAUSE,
-+                btManager = btManager,
-+                triggerVibration = triggerVibration,
-+                modifier = Modifier.weight(1f),
-+            )
-+            DefaultMediaKey(
-+                label = "Next track",
-+                icon = Icons.Default.SkipNext,
-+                control = ConsumerControl.NEXT_TRACK,
-+                btManager = btManager,
-+                triggerVibration = triggerVibration,
-+                modifier = Modifier.weight(1f),
-+            )
++            Row(
++                modifier = Modifier
++                    .fillMaxWidth()
++                    .height(DefaultKeyRowHeight)
++                    .testTag("default_media_row"),
++                horizontalArrangement = Arrangement.spacedBy(8.dp),
++            ) {
++                DefaultMediaKey(
++                    label = "Previous track",
++                    icon = Icons.Default.SkipPrevious,
++                    control = ConsumerControl.PREVIOUS_TRACK,
++                    btManager = btManager,
++                    triggerVibration = triggerVibration,
++                    modifier = Modifier.weight(1f),
++                )
++                DefaultMediaKey(
++                    label = "Play or pause",
++                    icon = Icons.Default.PlayArrow,
++                    control = ConsumerControl.PLAY_PAUSE,
++                    btManager = btManager,
++                    triggerVibration = triggerVibration,
++                    modifier = Modifier.weight(1f),
++                )
++                DefaultMediaKey(
++                    label = "Next track",
++                    icon = Icons.Default.SkipNext,
++                    control = ConsumerControl.NEXT_TRACK,
++                    btManager = btManager,
++                    triggerVibration = triggerVibration,
++                    modifier = Modifier.weight(1f),
++                )
++                // Same pointer speed the Touchpad mode has: each tap steps up, the top wraps around.
++                DefaultActionKey(
++                    label = "${sensitivity}x",
++                    description = "Pointer sensitivity ${sensitivity}x. Tap to change.",
++                    icon = Icons.Default.Speed,
++                    triggerVibration = triggerVibration,
++                    modifier = Modifier
++                        .weight(1f)
++                        .testTag("default_sensitivity"),
++                    onActivate = { cycleSensitivity() },
++                )
++            }
++            Row(
++                modifier = Modifier
++                    .fillMaxWidth()
++                    .height(DefaultKeyRowHeight)
++                    .testTag("default_shortcut_row"),
++                horizontalArrangement = Arrangement.spacedBy(8.dp),
++            ) {
++                DefaultActionKey(
++                    label = "Lock PC",
++                    description = "Lock the computer (Windows plus L)",
++                    icon = Icons.Default.Lock,
++                    triggerVibration = triggerVibration,
++                    modifier = Modifier
++                        .weight(1f)
++                        .testTag("default_lock_pc"),
++                    onActivate = { sendShortcut(lockPcEvents(hostLayout)) },
++                )
++                DefaultActionKey(
++                    label = "Alt+Tab",
++                    description = "Switch window (Alt plus Tab)",
++                    icon = Icons.Default.FilterNone,
++                    triggerVibration = triggerVibration,
++                    modifier = Modifier
++                        .weight(1f)
++                        .testTag("default_alt_tab"),
++                    onActivate = { sendShortcut(altTabEvents()) },
++                )
++                DefaultActionKey(
++                    label = "Desktop",
++                    description = "Show the desktop (Windows plus D)",
++                    icon = Icons.Default.DesktopWindows,
++                    triggerVibration = triggerVibration,
++                    modifier = Modifier
++                        .weight(1f)
++                        .testTag("default_show_desktop"),
++                    onActivate = { sendShortcut(showDesktopEvents(hostLayout)) },
++                )
++                DefaultMediaKey(
++                    label = "Mute",
++                    icon = Icons.AutoMirrored.Filled.VolumeOff,
++                    control = ConsumerControl.MUTE,
++                    btManager = btManager,
++                    triggerVibration = triggerVibration,
++                    modifier = Modifier.weight(1f),
++                    showLabel = true,
++                )
++            }
 +        }
 +
-+        // 2. Trackpad: takes everything the media row and the keyboard leave.
++        // 2. Trackpad: takes everything the button rows and the keyboard leave.
 +        Box(
 +            modifier = Modifier
 +                .weight(1f)
@@ -417,6 +521,17 @@ index 0000000..eefa068
 +                buttonMode = TrackpadButtonMode.CLICKPAD,
 +                triggerVibration = triggerVibration,
 +                showNumpadLed = false,
++            )
++
++            // Zero-size host for the view that owns the phone keyboard's connection. It stays on
++            // screen for both keyboards. If it were removed along with the phone keyboard it would
++            // have no window to send "hide" to, and that keyboard would stay open under the PC one.
++            AndroidView(
++                factory = { inputView },
++                modifier = Modifier
++                    .align(Alignment.TopStart)
++                    .size(1.dp)
++                    .alpha(0f),
 +            )
 +
 +            // The keyboard was collapsed (or the phone keyboard hidden with Back); this brings it back.
@@ -475,8 +590,6 @@ index 0000000..eefa068
 +                    },
 +                )
 +            }
-+            // Zero-size host for the view that owns the phone keyboard's connection.
-+            AndroidView(factory = { inputView }, modifier = Modifier.size(1.dp).alpha(0f))
 +            droppedNotice?.let { dropped ->
 +                Text(
 +                    text = "Skipped \"$dropped\" - not on a ${hostLayout.displayName} keyboard",
@@ -505,13 +618,14 @@ index 0000000..eefa068
 +    btManager: BluetoothKeyboardManager,
 +    triggerVibration: (Long) -> Unit,
 +    modifier: Modifier,
++    showLabel: Boolean = false,
 +) {
 +    RemoteHoldButton(
 +        label = label,
 +        icon = icon,
 +        modifier = modifier,
 +        fillHeight = true,
-+        showLabel = false,
++        showLabel = showLabel,
 +        cornerRadius = 12.dp,
 +        showBorder = false,
 +        containerColor = DefaultMediaKeyColor,
@@ -523,6 +637,35 @@ index 0000000..eefa068
 +    )
 +}
 +
++/**
++ * A button that does one thing each time it is tapped (a shortcut, a setting step), as opposed to
++ * a media key that stays held while the finger is down. Looks the same as [DefaultMediaKey].
++ */
++@Composable
++private fun DefaultActionKey(
++    label: String,
++    description: String,
++    icon: ImageVector,
++    triggerVibration: (Long) -> Unit,
++    modifier: Modifier,
++    onActivate: () -> Unit,
++) {
++    RemoteHoldButton(
++        label = label,
++        description = description,
++        icon = icon,
++        modifier = modifier,
++        fillHeight = true,
++        showLabel = true,
++        cornerRadius = 12.dp,
++        showBorder = false,
++        containerColor = DefaultMediaKeyColor,
++        contentColor = DefaultMediaKeyContentColor,
++        onPressFeedback = { triggerVibration(15) },
++        onPressedChange = { pressed -> if (pressed) onActivate() },
++    )
++}
++
 +private tailrec fun Context.findDefaultVolumeKeyHost(): RemoteVolumeKeyHost? = when (this) {
 +    is RemoteVolumeKeyHost -> this
 +    is ContextWrapper -> if (baseContext === this) null else baseContext.findDefaultVolumeKeyHost()
@@ -530,10 +673,10 @@ index 0000000..eefa068
 +}
 diff --git a/app/src/main/java/dev/arnv/bluke/ui/DefaultKeyboard.kt b/app/src/main/java/dev/arnv/bluke/ui/DefaultKeyboard.kt
 new file mode 100644
-index 0000000..6f1f733
+index 0000000..1e788f0
 --- /dev/null
 +++ b/app/src/main/java/dev/arnv/bluke/ui/DefaultKeyboard.kt
-@@ -0,0 +1,435 @@
+@@ -0,0 +1,449 @@
 +package dev.arnv.bluke.ui
 +
 +import android.os.SystemClock
@@ -554,6 +697,7 @@ index 0000000..6f1f733
 +import androidx.compose.foundation.layout.size
 +import androidx.compose.foundation.shape.RoundedCornerShape
 +import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.filled.ArrowUpward
 +import androidx.compose.material.icons.filled.KeyboardArrowDown
 +import androidx.compose.material3.Icon
 +import androidx.compose.material3.MaterialTheme
@@ -570,6 +714,7 @@ index 0000000..6f1f733
 +import androidx.compose.ui.Alignment
 +import androidx.compose.ui.Modifier
 +import androidx.compose.ui.draw.clip
++import androidx.compose.ui.draw.rotate
 +import androidx.compose.ui.graphics.Color
 +import androidx.compose.ui.input.pointer.pointerInput
 +import androidx.compose.ui.platform.testTag
@@ -917,7 +1062,6 @@ index 0000000..6f1f733
 +    val shape = RoundedCornerShape(6.dp)
 +    val fontSize = when {
 +        def.kind == DefaultKeyKind.CHARACTER -> 17.sp
-+        label.length == 1 -> 18.sp // arrows
 +        isFunctionRow -> 11.sp
 +        else -> 12.sp
 +    }
@@ -957,24 +1101,37 @@ index 0000000..6f1f733
 +            .then(if (armed) Modifier.border(1.5.dp, primary, shape) else Modifier),
 +        contentAlignment = Alignment.Center,
 +    ) {
-+        Text(
-+            text = label,
-+            color = content,
-+            fontSize = fontSize,
-+            fontWeight = FontWeight.Medium,
-+            textAlign = TextAlign.Center,
-+            maxLines = 1,
-+            softWrap = false,
-+            overflow = TextOverflow.Clip,
-+        )
++        val arrow = def.arrow
++        if (arrow != null) {
++            // One icon turned to each direction, so all four arrows are guaranteed to match.
++            Icon(
++                imageVector = Icons.Default.ArrowUpward,
++                contentDescription = null,
++                tint = content,
++                modifier = Modifier
++                    .size(20.dp)
++                    .rotate(arrow.degrees),
++            )
++        } else {
++            Text(
++                text = label,
++                color = content,
++                fontSize = fontSize,
++                fontWeight = FontWeight.Medium,
++                textAlign = TextAlign.Center,
++                maxLines = 1,
++                softWrap = false,
++                overflow = TextOverflow.Clip,
++            )
++        }
 +    }
 +}
 diff --git a/app/src/main/java/dev/arnv/bluke/ui/DefaultKeyboardModel.kt b/app/src/main/java/dev/arnv/bluke/ui/DefaultKeyboardModel.kt
 new file mode 100644
-index 0000000..912a170
+index 0000000..5214987
 --- /dev/null
 +++ b/app/src/main/java/dev/arnv/bluke/ui/DefaultKeyboardModel.kt
-@@ -0,0 +1,395 @@
+@@ -0,0 +1,470 @@
 +package dev.arnv.bluke.ui
 +
 +/**
@@ -1019,6 +1176,18 @@ index 0000000..912a170
 +    SPACER,
 +}
 +
++/**
++ * Which way an arrow key points. The four arrows are drawn as one icon rotated by [degrees]
++ * instead of as the text characters ← ↑ ↓ →, so they always look identical: a font can render
++ * those characters from different faces, which made the right arrow look unlike the others.
++ */
++internal enum class ArrowDirection(val degrees: Float) {
++    UP(0f),
++    RIGHT(90f),
++    DOWN(180f),
++    LEFT(270f),
++}
++
 +internal enum class StickyModifier(val keyCode: Int) {
 +    CTRL(KeyboardLayouts.MOD_LCTRL),
 +    ALT(KeyboardLayouts.MOD_LALT),
@@ -1057,6 +1226,8 @@ index 0000000..912a170
 +    val char: Char? = null,
 +    /** True when the host layout reaches this character through AltGr (Right Alt). */
 +    val needsAltGr: Boolean = false,
++    /** Set only on the four arrow keys, which are drawn as an icon rather than as [label]. */
++    val arrow: ArrowDirection? = null,
 +)
 +
 +/** One HID key press or release. */
@@ -1076,6 +1247,21 @@ index 0000000..912a170
 +    weight: Float = 1f,
 +    description: String = label,
 +) = DefaultKeyDef(id, label, DefaultKeyKind.ACTION, keyCode, weight = weight, description = description)
++
++private fun arrowKey(
++    id: String,
++    label: String,
++    keyCode: Int,
++    direction: ArrowDirection,
++    description: String,
++) = DefaultKeyDef(
++    id = id,
++    label = label,
++    kind = DefaultKeyKind.ACTION,
++    keyCode = keyCode,
++    description = description,
++    arrow = direction,
++)
 +
 +private fun modifierKey(
 +    modifier: StickyModifier,
@@ -1131,7 +1317,8 @@ index 0000000..912a170
 +    description = description,
 +)
 +
-+private fun upKey() = actionKey("up", "\u2191", KeyboardLayouts.KEY_UP, description = "Up arrow")
++private fun upKey() =
++    arrowKey("up", "\u2191", KeyboardLayouts.KEY_UP, ArrowDirection.UP, "Up arrow")
 +
 +private fun backspaceKey() =
 +    actionKey("bksp", "Bksp", KeyboardLayouts.KEY_BACKSPACE, description = "Backspace")
@@ -1154,9 +1341,9 @@ index 0000000..912a170
 +    charKey(','),
 +    spaceKey(weight = 4.5f),
 +    charKey('.'),
-+    actionKey("left", "\u2190", KeyboardLayouts.KEY_LEFT, description = "Left arrow"),
-+    actionKey("down", "\u2193", KeyboardLayouts.KEY_DOWN, description = "Down arrow"),
-+    actionKey("right", "\u2192", KeyboardLayouts.KEY_RIGHT, description = "Right arrow"),
++    arrowKey("left", "\u2190", KeyboardLayouts.KEY_LEFT, ArrowDirection.LEFT, "Left arrow"),
++    arrowKey("down", "\u2193", KeyboardLayouts.KEY_DOWN, ArrowDirection.DOWN, "Down arrow"),
++    arrowKey("right", "\u2192", KeyboardLayouts.KEY_RIGHT, ArrowDirection.RIGHT, "Right arrow"),
 +)
 +
 +private val lettersLayerRows: List<List<DefaultKeyDef>> = listOf(
@@ -1370,6 +1557,51 @@ index 0000000..912a170
 +    if (addedShift) events += DefaultHidEvent(KeyboardLayouts.MOD_LSHIFT, isPress = false)
 +    return events
 +}
++
++// ---------------------------------------------------------------------------------------------
++// One-tap shortcuts (the buttons under the media row)
++// ---------------------------------------------------------------------------------------------
++
++/**
++ * Pause between the steps of a one-tap shortcut. Long enough that the host registers each
++ * modifier as held before the key lands (Alt+Tab in particular needs Alt seen first), short
++ * enough that a shortcut still feels instant.
++ */
++internal const val SHORTCUT_STEP_MILLIS = 20L
++
++/**
++ * A shortcut tapped in one go: the [modifiers] go down in order, the key is pressed and released,
++ * then the modifiers come back up in reverse order. Nothing is left held afterwards.
++ */
++internal fun shortcutEvents(modifiers: List<Int>, keyCode: Int): List<DefaultHidEvent> = buildList {
++    modifiers.forEach { add(DefaultHidEvent(it, isPress = true)) }
++    add(DefaultHidEvent(keyCode, isPress = true))
++    add(DefaultHidEvent(keyCode, isPress = false))
++    modifiers.asReversed().forEach { add(DefaultHidEvent(it, isPress = false)) }
++}
++
++/**
++ * The HID key the host reads as the plain letter [c]. Windows reads shortcuts such as Win+L by
++ * letter, not by position, so on an AZERTY or Dvorak host "L" lives on a different key than on a
++ * US keyboard. Falls back to the US position when the layout has no plain key for the letter.
++ */
++internal fun hostLetterKeyCode(layout: HostLayouts.HostLayout, c: Char): Int {
++    val plain = layout.direct[c]?.takeIf { !it.shift && !it.altGr }
++    return plain?.keyCode
++        ?: requireNotNull(hidKeyStrokeFor(c)) { "No HID key for '$c'" }.keyCode
++}
++
++/** Win+L: lock the computer. */
++internal fun lockPcEvents(layout: HostLayouts.HostLayout): List<DefaultHidEvent> =
++    shortcutEvents(listOf(KeyboardLayouts.MOD_LWIN), hostLetterKeyCode(layout, 'l'))
++
++/** Alt+Tab: jump to the previously used window. Tapping again jumps back. */
++internal fun altTabEvents(): List<DefaultHidEvent> =
++    shortcutEvents(listOf(KeyboardLayouts.MOD_LALT), KeyboardLayouts.KEY_TAB)
++
++/** Win+D: show the desktop, or bring the windows back if it is already showing. */
++internal fun showDesktopEvents(layout: HostLayouts.HostLayout): List<DefaultHidEvent> =
++    shortcutEvents(listOf(KeyboardLayouts.MOD_LWIN), hostLetterKeyCode(layout, 'd'))
 diff --git a/app/src/main/java/dev/arnv/bluke/ui/HomeScreen.kt b/app/src/main/java/dev/arnv/bluke/ui/HomeScreen.kt
 index a83305e..fe64e87 100644
 --- a/app/src/main/java/dev/arnv/bluke/ui/HomeScreen.kt
@@ -1458,6 +1690,44 @@ index 2993a15..ac02f68 100644
  )
  private const val REMOVED_MOUSE_MODE_KEY = "mouse"
  private const val REMOVED_KEYBOARD_TOUCHPAD_MODE_KEY = "keyboard_touchpad"
+diff --git a/app/src/main/java/dev/arnv/bluke/ui/RemoteControlButtons.kt b/app/src/main/java/dev/arnv/bluke/ui/RemoteControlButtons.kt
+index 7cc0102..f6e11bf 100644
+--- a/app/src/main/java/dev/arnv/bluke/ui/RemoteControlButtons.kt
++++ b/app/src/main/java/dev/arnv/bluke/ui/RemoteControlButtons.kt
+@@ -96,6 +96,8 @@ internal fun RemoteHoldButton(
+     containerColor: Color? = null,
+     contentColor: Color? = null,
+     onPressFeedback: () -> Unit = {},
++    /** What screen readers say, when the visible [label] alone is not enough (for example "1.5x"). */
++    description: String = label,
+     onPressedChange: (Boolean) -> Unit,
+ ) {
+     val currentPressHandler by rememberUpdatedState(onPressedChange)
+@@ -129,7 +131,7 @@ internal fun RemoteHoldButton(
+                 },
+             )
+             .semantics {
+-                contentDescription = label
++                contentDescription = description
+                 role = Role.Button
+                 onClick {
+                     currentPressFeedback()
+diff --git a/app/src/main/java/dev/arnv/bluke/ui/RemoteControlPreferences.kt b/app/src/main/java/dev/arnv/bluke/ui/RemoteControlPreferences.kt
+index ed863d8..8bdca04 100644
+--- a/app/src/main/java/dev/arnv/bluke/ui/RemoteControlPreferences.kt
++++ b/app/src/main/java/dev/arnv/bluke/ui/RemoteControlPreferences.kt
+@@ -18,7 +18,10 @@ enum class TouchpadModifierPosition(val preferenceValue: String, val displayName
+     }
+ }
+ 
+-private val touchpadSpeedSteps = listOf(0.25f, 0.5f, 1f, 1.5f, 2f, 2.5f)
++// Shared by pointer and scroll speed in Touchpad, Multimedia and Default modes: each tap moves to
++// the next step and the last step wraps back to the slowest.
++private val touchpadSpeedSteps =
++    listOf(0.25f, 0.5f, 1f, 1.5f, 2f, 2.5f, 3f, 3.5f, 4f, 4.5f, 5f)
+ 
+ fun nextTouchpadSpeed(current: Float): Float =
+     touchpadSpeedSteps.firstOrNull { it > current + 0.01f } ?: touchpadSpeedSteps.first()
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
 index 18fd1e4..8908dbd 100644
 --- a/app/src/main/res/values/strings.xml
@@ -1548,10 +1818,10 @@ index 0000000..196de48
 +}
 diff --git a/app/src/test/java/dev/arnv/bluke/ui/DefaultKeyboardModelTest.kt b/app/src/test/java/dev/arnv/bluke/ui/DefaultKeyboardModelTest.kt
 new file mode 100644
-index 0000000..0f6ab93
+index 0000000..e7131df
 --- /dev/null
 +++ b/app/src/test/java/dev/arnv/bluke/ui/DefaultKeyboardModelTest.kt
-@@ -0,0 +1,370 @@
+@@ -0,0 +1,471 @@
 +package dev.arnv.bluke.ui
 +
 +import org.junit.Assert.assertEquals
@@ -1684,6 +1954,107 @@ index 0000000..0f6ab93
 +        assertEquals("A", a.displayLabel(uppercase = true))
 +        assertEquals("1", keyById("char_1", DefaultKeyboardLayer.SYMBOLS).displayLabel(uppercase = true))
 +        assertEquals("Esc", keyById("esc").displayLabel(uppercase = true))
++    }
++
++    // --- Arrow keys ---------------------------------------------------------------------------
++
++    @Test
++    fun allFourArrowsAreDrawnFromTheSameIconTurnedToFaceTheirDirection() {
++        DefaultKeyboardLayer.entries.forEach { layer ->
++            assertEquals("$layer", ArrowDirection.UP, keyById("up", layer).arrow)
++            assertEquals("$layer", ArrowDirection.DOWN, keyById("down", layer).arrow)
++            assertEquals("$layer", ArrowDirection.LEFT, keyById("left", layer).arrow)
++            assertEquals("$layer", ArrowDirection.RIGHT, keyById("right", layer).arrow)
++            // No other key is drawn as an arrow.
++            val arrows = rows(layer).flatten().filter { it.arrow != null }.map { it.id }
++            assertEquals("$layer", setOf("up", "down", "left", "right"), arrows.toSet())
++            assertEquals("$layer", 4, arrows.size)
++        }
++    }
++
++    @Test
++    fun arrowIconsTurnClockwiseInQuarterTurnsFromUp() {
++        assertEquals(0f, ArrowDirection.UP.degrees, 0f)
++        assertEquals(90f, ArrowDirection.RIGHT.degrees, 0f)
++        assertEquals(180f, ArrowDirection.DOWN.degrees, 0f)
++        assertEquals(270f, ArrowDirection.LEFT.degrees, 0f)
++    }
++
++    // --- One-tap shortcuts --------------------------------------------------------------------
++
++    @Test
++    fun aShortcutHoldsItsModifiersAroundTheKeyAndReleasesThemInReverse() {
++        assertEquals(
++            listOf(
++                press(KeyboardLayouts.MOD_LCTRL),
++                press(KeyboardLayouts.MOD_LSHIFT),
++                press(KeyboardLayouts.KEY_S),
++                release(KeyboardLayouts.KEY_S),
++                release(KeyboardLayouts.MOD_LSHIFT),
++                release(KeyboardLayouts.MOD_LCTRL),
++            ),
++            shortcutEvents(listOf(KeyboardLayouts.MOD_LCTRL, KeyboardLayouts.MOD_LSHIFT), KeyboardLayouts.KEY_S),
++        )
++    }
++
++    @Test
++    fun lockPcIsWindowsPlusL() {
++        assertEquals(
++            listOf(
++                press(KeyboardLayouts.MOD_LWIN),
++                press(KeyboardLayouts.KEY_L),
++                release(KeyboardLayouts.KEY_L),
++                release(KeyboardLayouts.MOD_LWIN),
++            ),
++            lockPcEvents(HostLayouts.byId("us")),
++        )
++    }
++
++    @Test
++    fun altTabIsAltPlusTab() {
++        assertEquals(
++            listOf(
++                press(KeyboardLayouts.MOD_LALT),
++                press(KeyboardLayouts.KEY_TAB),
++                release(KeyboardLayouts.KEY_TAB),
++                release(KeyboardLayouts.MOD_LALT),
++            ),
++            altTabEvents(),
++        )
++    }
++
++    @Test
++    fun showDesktopIsWindowsPlusD() {
++        assertEquals(
++            listOf(
++                press(KeyboardLayouts.MOD_LWIN),
++                press(KeyboardLayouts.KEY_D),
++                release(KeyboardLayouts.KEY_D),
++                release(KeyboardLayouts.MOD_LWIN),
++            ),
++            showDesktopEvents(HostLayouts.byId("us")),
++        )
++    }
++
++    @Test
++    fun everyShortcutLeavesNothingHeldOnTheHost() {
++        HostLayouts.ALL.forEach { layout ->
++            listOf(lockPcEvents(layout), altTabEvents(), showDesktopEvents(layout)).forEach { events ->
++                val held = mutableSetOf<Int>()
++                events.forEach { if (it.isPress) held += it.keyCode else held -= it.keyCode }
++                assertTrue("${layout.id}: still held $held", held.isEmpty())
++            }
++        }
++    }
++
++    @Test
++    fun shortcutLettersFollowTheHostLayoutBecauseWindowsReadsThemByLetter() {
++        val fr = HostLayouts.byId("fr")
++        // On AZERTY the "a" letter sits where QWERTY has "q"; "l" and "d" stay where they were.
++        assertEquals(KeyboardLayouts.KEY_Q, hostLetterKeyCode(fr, 'a'))
++        assertEquals(KeyboardLayouts.KEY_L, hostLetterKeyCode(fr, 'l'))
++        assertEquals(KeyboardLayouts.KEY_D, hostLetterKeyCode(fr, 'd'))
++        assertEquals(KeyboardLayouts.KEY_A, hostLetterKeyCode(HostLayouts.byId("us"), 'a'))
 +    }
 +
 +    // --- Sticky modifiers ---------------------------------------------------------------------
@@ -1980,3 +2351,36 @@ index 6090401..2d4ad1f 100644
      @Test
      fun deliberateSubsetIsPreserved() {
          assertEquals(
+diff --git a/app/src/test/java/dev/arnv/bluke/ui/RemoteControlPreferencesTest.kt b/app/src/test/java/dev/arnv/bluke/ui/RemoteControlPreferencesTest.kt
+index 0efd0d6..a916e62 100644
+--- a/app/src/test/java/dev/arnv/bluke/ui/RemoteControlPreferencesTest.kt
++++ b/app/src/test/java/dev/arnv/bluke/ui/RemoteControlPreferencesTest.kt
+@@ -9,7 +9,27 @@ class RemoteControlPreferencesTest {
+         assertEquals(0.5f, nextTouchpadSpeed(0.25f))
+         assertEquals(1f, nextTouchpadSpeed(0.5f))
+         assertEquals(1.5f, nextTouchpadSpeed(1f))
+-        assertEquals(0.25f, nextTouchpadSpeed(2.5f))
++        assertEquals(3f, nextTouchpadSpeed(2.5f))
++        assertEquals(0.25f, nextTouchpadSpeed(5f))
++    }
++
++    @Test
++    fun touchpadSpeedClimbsInHalfStepsUpToFiveTimes() {
++        var speed = 2.5f
++        val seen = mutableListOf<Float>()
++        while (seen.size < 5) {
++            speed = nextTouchpadSpeed(speed)
++            seen += speed
++        }
++        assertEquals(listOf(3f, 3.5f, 4f, 4.5f, 5f), seen)
++        // Nothing above 5x, and the step after it is the slowest one again.
++        assertEquals(0.25f, nextTouchpadSpeed(speed))
++    }
++
++    @Test
++    fun aSavedSpeedBetweenStepsMovesToTheNextStepUp() {
++        assertEquals(2f, nextTouchpadSpeed(1.75f))
++        assertEquals(0.25f, nextTouchpadSpeed(7f))
+     }
+ 
+     @Test
