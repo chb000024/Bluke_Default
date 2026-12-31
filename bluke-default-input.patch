@@ -23,6 +23,21 @@ index ef9add6..7b7f5d6 100644
                                      }),
                                      icon = { Icon(Icons.Default.SportsEsports, null, tint = MaterialTheme.colorScheme.primary) },
                                      action = {
+diff --git a/app/src/main/java/dev/arnv/bluke/bluetooth/BluetoothKeyboardManager.kt b/app/src/main/java/dev/arnv/bluke/bluetooth/BluetoothKeyboardManager.kt
+index 10c16be..4309e6c 100644
+--- a/app/src/main/java/dev/arnv/bluke/bluetooth/BluetoothKeyboardManager.kt
++++ b/app/src/main/java/dev/arnv/bluke/bluetooth/BluetoothKeyboardManager.kt
+@@ -1695,6 +1695,10 @@ class BluetoothKeyboardManager(private val context: Context) {
+ 
+ 
+ 
++    /** Whether a modifier (usage 0xE0..0xE7) is currently held down on the host. */
++    fun isModifierHeld(keyCode: Int): Boolean =
++        synchronized(activeKeys) { activeModifiers and (1 shl (keyCode - 0xE0)) != 0 }
++
+     fun resetKeyboardState() {
+         synchronized(activeKeys) {
+             activeModifiers = 0
 diff --git a/app/src/main/java/dev/arnv/bluke/ui/DefaultInputText.kt b/app/src/main/java/dev/arnv/bluke/ui/DefaultInputText.kt
 new file mode 100644
 index 0000000..c36eea3
@@ -1728,6 +1743,198 @@ index ed863d8..8bdca04 100644
  
  fun nextTouchpadSpeed(current: Float): Float =
      touchpadSpeedSteps.firstOrNull { it > current + 0.01f } ?: touchpadSpeedSteps.first()
+diff --git a/app/src/main/java/dev/arnv/bluke/ui/TouchpadView.kt b/app/src/main/java/dev/arnv/bluke/ui/TouchpadView.kt
+index 727717c..fae7d83 100644
+--- a/app/src/main/java/dev/arnv/bluke/ui/TouchpadView.kt
++++ b/app/src/main/java/dev/arnv/bluke/ui/TouchpadView.kt
+@@ -755,7 +755,6 @@ fun TouchGestureLayer(
+ 
+     // Multi-touch tracking
+     var isTwoFingerActive by remember { mutableStateOf(false) }
+-    var lastTwoFingerY by remember { mutableFloatStateOf(0f) }
+     var accumulatedScrollY by remember { mutableFloatStateOf(0f) }
+ 
+     // Tap tracking
+@@ -803,6 +802,17 @@ fun TouchGestureLayer(
+             .fillMaxSize()
+             .pointerInput(sensitivity, scrollSensitivity, buttonMode, showNumpadLed) {
+                 val tapSlopPx = TouchpadGesturePolicy.TAP_SLOP_DP.dp.toPx()
++                var twoFinger: TwoFingerGesture? = null
++                // Set by a pinch until every finger lifts: no cursor jump and no stray click.
++                var pinched = false
++                // True only if this pinch pressed Ctrl, so a Ctrl latched elsewhere is left alone.
++                var pinchHoldsCtrl = false
++                fun releasePinchCtrl() {
++                    if (pinchHoldsCtrl) {
++                        btManager.sendKey(KeyboardLayouts.MOD_LCTRL, false)
++                        pinchHoldsCtrl = false
++                    }
++                }
+                 try {
+                 awaitPointerEventScope {
+                     while (true) {
+@@ -838,7 +848,15 @@ fun TouchGestureLayer(
+                             }
+                         }
+ 
+-                        if (downCount == 1) {
++                        if (downCount != 2) {
++                            twoFinger = null
++                            releasePinchCtrl()
++                        }
++
++                        if (downCount == 1 && pinched) {
++                            isTwoFingerActive = false
++                            lastActivePointerId = null
++                        } else if (downCount == 1) {
+                             isTwoFingerActive = false
+                             accumulatedScrollY = 0f
+                             val pointer = changes.first { it.pressed }
+@@ -903,13 +921,41 @@ fun TouchGestureLayer(
+                         } else if (downCount == 2) {
+                             val pressedList = changes.filter { it.pressed }
+                             if (pressedList.size == 2) {
+-                                val currentYAverage = (pressedList[0].position.y + pressedList[1].position.y) / 2f
+-                                if (!isTwoFingerActive) {
++                                val first = pressedList[0].position
++                                val second = pressedList[1].position
++                                val midX = (first.x + second.x) / 2f
++                                val midY = (first.y + second.y) / 2f
++                                val span = (first - second).getDistance()
++                                val gesture = twoFinger
++                                if (!isTwoFingerActive || gesture == null) {
+                                     isTwoFingerActive = true
+                                     accumulatedScrollY = 0f
+-                                    lastTwoFingerY = currentYAverage
++                                    twoFinger = TwoFingerGesture(
++                                        slopPx = TwoFingerGesture.SLOP_DP.dp.toPx(),
++                                        zoomStepPx = TwoFingerGesture.ZOOM_STEP_DP.dp.toPx(),
++                                        startX = midX,
++                                        startY = midY,
++                                        startSpan = span,
++                                    )
+                                 } else {
+-                                    accumulatedScrollY += (currentYAverage - lastTwoFingerY) * 0.06f * scrollSensitivity
++                                    val update = gesture.update(midX, midY, span)
++                                    // A held button means a click-drag, which must not zoom.
++                                    if (gesture.mode == TwoFingerGesture.Mode.PINCH && activeMouseButton == 0.toByte()) {
++                                        if (!pinched) {
++                                            pinched = true
++                                            tapDrag.cancel()
++                                            if (!btManager.isModifierHeld(KeyboardLayouts.MOD_LCTRL)) {
++                                                btManager.sendKey(KeyboardLayouts.MOD_LCTRL, true)
++                                                pinchHoldsCtrl = true
++                                            }
++                                        }
++                                        // Ctrl + wheel is zoom on Windows, Linux and ChromeOS.
++                                        val steps = update.zoomSteps.coerceIn(-127, 127)
++                                        if (steps != 0) {
++                                            btManager.sendMouseReport(0, 0, 0, steps.toByte())
++                                        }
++                                    }
++                                    accumulatedScrollY += update.scrollDeltaY * 0.06f * scrollSensitivity
+                                     val now = System.currentTimeMillis()
+                                     if (now - lastReportTime >= 10L) {
+                                         val sendScroll = accumulatedScrollY.roundToInt().coerceIn(-127, 127)
+@@ -919,7 +965,6 @@ fun TouchGestureLayer(
+                                             lastReportTime = now
+                                         }
+                                     }
+-                                    lastTwoFingerY = currentYAverage
+                                 }
+                             }
+                         } else {
+@@ -950,7 +995,7 @@ fun TouchGestureLayer(
+                                 val downInfo = pointerDownInfo.remove(change.id)
+                                 if (tapDrag.release()) {
+                                     activeMouseButton = 0
+-                                } else if (downInfo != null) {
++                                } else if (downInfo != null && !pinched) {
+                                     val height = size.height
+                                     val touchYStart = downInfo.second.y
+                                     if (touchYStart > height * 0.82f) {
+@@ -992,6 +1037,7 @@ fun TouchGestureLayer(
+ 
+                         if (downCount == 0) {
+                             maxPointersInTap = 0
++                            pinched = false
+                         }
+                     }
+                 }
+@@ -999,6 +1045,7 @@ fun TouchGestureLayer(
+                     // A cancelled pointer handler may remain composed (for example after
+                     // changing sensitivity). Never leave a delayed click or held button behind.
+                     tapDrag.cancel()
++                    releasePinchCtrl()
+                     btManager.sendMouseReport(0, 0, 0, 0)
+                     activeMouseButton = 0
+                     pointerDownInfo.clear()
+diff --git a/app/src/main/java/dev/arnv/bluke/ui/TwoFingerGesture.kt b/app/src/main/java/dev/arnv/bluke/ui/TwoFingerGesture.kt
+new file mode 100644
+index 0000000..c4ab42c
+--- /dev/null
++++ b/app/src/main/java/dev/arnv/bluke/ui/TwoFingerGesture.kt
+@@ -0,0 +1,60 @@
++package dev.arnv.bluke.ui
++
++import kotlin.math.abs
++import kotlin.math.hypot
++
++/**
++ * Tells a two-finger scroll apart from a pinch. The first motion to pass [slopPx] decides, and the
++ * choice holds until a finger lifts, so a scroll never turns into a zoom halfway through.
++ * Free of Android types so it can be unit tested on the JVM.
++ */
++internal class TwoFingerGesture(
++    private val slopPx: Float,
++    private val zoomStepPx: Float,
++    startX: Float,
++    startY: Float,
++    startSpan: Float,
++) {
++    enum class Mode { UNDECIDED, SCROLL, PINCH }
++
++    var mode = Mode.UNDECIDED
++        private set
++
++    private val originX = startX
++    private val originY = startY
++    private var lastY = startY
++    private var zoomAnchor = startSpan
++    private val originSpan = startSpan
++
++    /** [scrollDeltaY] is in pixels. [zoomSteps] is positive when the fingers spread apart. */
++    data class Update(val scrollDeltaY: Float = 0f, val zoomSteps: Int = 0)
++
++    /** [x] and [y] are the midpoint of the two fingers, [span] the distance between them. */
++    fun update(x: Float, y: Float, span: Float): Update {
++        if (mode == Mode.UNDECIDED) {
++            val spread = abs(span - originSpan)
++            val travel = hypot(x - originX, y - originY)
++            mode = when {
++                spread > slopPx && spread > travel * PINCH_DOMINANCE -> Mode.PINCH
++                travel > slopPx -> Mode.SCROLL
++                else -> return Update()
++            }
++        }
++        if (mode == Mode.SCROLL) {
++            val delta = y - lastY
++            lastY = y
++            return Update(scrollDeltaY = delta)
++        }
++        val steps = ((span - zoomAnchor) / zoomStepPx).toInt()
++        zoomAnchor += steps * zoomStepPx
++        return Update(zoomSteps = steps)
++    }
++
++    companion object {
++        const val SLOP_DP = 10f
++        const val ZOOM_STEP_DP = 24f
++
++        /** How much more the fingers must spread than travel to count as a pinch. */
++        private const val PINCH_DOMINANCE = 1.5f
++    }
++}
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
 index 18fd1e4..8908dbd 100644
 --- a/app/src/main/res/values/strings.xml
@@ -2384,3 +2591,47 @@ index 0efd0d6..a916e62 100644
      }
  
      @Test
+diff --git a/app/src/test/java/dev/arnv/bluke/ui/TwoFingerGestureTest.kt b/app/src/test/java/dev/arnv/bluke/ui/TwoFingerGestureTest.kt
+new file mode 100644
+index 0000000..19fe957
+--- /dev/null
++++ b/app/src/test/java/dev/arnv/bluke/ui/TwoFingerGestureTest.kt
+@@ -0,0 +1,38 @@
++package dev.arnv.bluke.ui
++
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++class TwoFingerGestureTest {
++    private fun gesture() = TwoFingerGesture(10f, 24f, 100f, 100f, 200f)
++
++    @Test
++    fun jitterStaysUndecided() {
++        val g = gesture()
++        assertEquals(TwoFingerGesture.Update(), g.update(103f, 104f, 205f))
++        assertEquals(TwoFingerGesture.Mode.UNDECIDED, g.mode)
++    }
++
++    @Test
++    fun parallelMotionScrollsAndNeverTurnsIntoZoom() {
++        val g = gesture()
++        assertEquals(20f, g.update(100f, 120f, 202f).scrollDeltaY, 0f)
++        assertEquals(0, g.update(100f, 120f, 300f).zoomSteps)
++        assertEquals(TwoFingerGesture.Mode.SCROLL, g.mode)
++    }
++
++    @Test
++    fun spreadingZoomsInAndClosingZoomsOut() {
++        val g = gesture()
++        assertEquals(2, g.update(100f, 100f, 250f).zoomSteps)
++        assertEquals(-2, g.update(100f, 100f, 200f).zoomSteps)
++        assertEquals(TwoFingerGesture.Mode.PINCH, g.mode)
++    }
++
++    @Test
++    fun pinchWithOneAnchoredFingerIsStillAPinch() {
++        val g = gesture()
++        g.update(115f, 100f, 230f)
++        assertEquals(TwoFingerGesture.Mode.PINCH, g.mode)
++    }
++}
